@@ -9,3 +9,8 @@ pyserial
 # Testing Dependencies
 pytest
 pytest-qt
+
+#Network Dependencies
+zeroconf
+psutil
+pyserial
