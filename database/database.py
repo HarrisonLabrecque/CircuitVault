@@ -1,25 +1,18 @@
 """
 CircuitVault - Database Manager
-Version: 0.2.0
+Version: 0.3.0
 
 Responsibilities:
-    - SQLite database connections
-    - Database initialization
-    - Automatic schema migrations
-    - Transaction management
-    - Component inventory storage
-    - Registered device storage
-    - Project storage
-    - Sensor reading storage
-    - Stock transaction storage
-    - Dashboard statistics
-    - Inventory valuation
-
-Supports:
-    - Development database storage
-    - Persistent packaged application storage
-    - Isolated test databases
-    - Backward-compatible database upgrades
+    - Manage SQLite database connections
+    - Initialize database tables
+    - Execute schema migrations
+    - Preserve existing inventory functionality
+    - Provide inventory statistics
+    - Provide device discovery statistics
+    - Provide discovery session information
+    - Perform database integrity checks
+    - Support database backups
+    - Support PyInstaller deployments
 """
 
 import os
@@ -37,13 +30,15 @@ from database.migrations import (
 )
 
 
-# ============================================================
-# CONFIGURATION
-# ============================================================
-
 LOGGER = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+DATABASE_FILENAME = "circuitvault.db"
+
+DATABASE_TIMEOUT = 10
+
+BUSY_TIMEOUT = 10000
 
 
 # ============================================================
@@ -51,31 +46,23 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # ============================================================
 
 def get_database_path() -> Path:
-    """
-    Return the appropriate SQLite database path.
-
-    Development:
-        CircuitVault/data/circuitvault.db
-
-    Packaged application:
-        %LOCALAPPDATA%/CircuitVault/circuitvault.db
-    """
+    """Return the persistent database path."""
 
     if getattr(sys, "frozen", False):
 
         local_app_data = os.environ.get("LOCALAPPDATA")
 
-        if local_app_data:
-            database_dir = (
-                Path(local_app_data) / "CircuitVault"
-            )
-        else:
-            database_dir = Path.home() / "CircuitVault"
+        directory = (
+            Path(local_app_data) / "CircuitVault"
+            if local_app_data
+            else Path.home() / "CircuitVault"
+        )
 
     else:
-        database_dir = BASE_DIR / "data"
 
-    return database_dir / "circuitvault.db"
+        directory = BASE_DIR / "data"
+
+    return directory / DATABASE_FILENAME
 
 
 DATABASE_PATH = get_database_path()
@@ -86,14 +73,14 @@ DATABASE_PATH = get_database_path()
 # ============================================================
 
 class DatabaseManager:
-    """Manage the CircuitVault SQLite database."""
+    """Manage CircuitVault database operations."""
 
     def __init__(self, database_path=None):
 
         self.database_path = (
             Path(database_path)
             if database_path is not None
-            else get_database_path()
+            else DATABASE_PATH
         )
 
         self.database_path.parent.mkdir(
@@ -107,11 +94,11 @@ class DatabaseManager:
 
     @contextmanager
     def get_connection(self):
-        """Provide a SQLite connection with transaction handling."""
+        """Open and manage a SQLite database connection."""
 
         connection = sqlite3.connect(
-            self.database_path,
-            timeout=10.0
+            str(self.database_path),
+            timeout=DATABASE_TIMEOUT
         )
 
         try:
@@ -123,7 +110,7 @@ class DatabaseManager:
             )
 
             connection.execute(
-                "PRAGMA busy_timeout = 10000"
+                f"PRAGMA busy_timeout = {BUSY_TIMEOUT}"
             )
 
             yield connection
@@ -133,6 +120,10 @@ class DatabaseManager:
         except Exception:
 
             connection.rollback()
+
+            LOGGER.exception(
+                "Database operation failed."
+            )
 
             raise
 
@@ -145,11 +136,7 @@ class DatabaseManager:
     # --------------------------------------------------------
 
     def initialize_database(self) -> None:
-        """
-        Initialize the database and apply pending migrations.
-
-        Existing database records are preserved.
-        """
+        """Initialize tables and apply pending migrations."""
 
         LOGGER.info(
             "Initializing database: %s",
@@ -175,43 +162,45 @@ class DatabaseManager:
                     "version of CircuitVault."
                 )
 
-            self.create_components_table(connection)
+            self.create_base_tables(connection)
 
-            self.create_devices_table(connection)
+            self.create_base_indexes(connection)
 
-            self.create_projects_table(connection)
-
-            self.create_project_components_table(
-                connection
-            )
-
-            self.create_sensor_readings_table(
-                connection
-            )
-
-            self.create_database_indexes(connection)
-
-            schema_version = (
-                migration_manager.run_migrations()
-            )
+            migration_manager.run_migrations()
 
         LOGGER.info(
-            "Database initialized successfully. "
-            "Schema version: %s",
-            schema_version
+            "Database initialized successfully. Schema: %s",
+            self.get_schema_version()
         )
+
+    # ========================================================
+    # BASE TABLES
+    # ========================================================
+
+    def create_base_tables(
+        self,
+        connection: sqlite3.Connection
+    ) -> None:
+        """Create the original CircuitVault database tables."""
+
+        self.create_components_table(connection)
+        self.create_devices_table(connection)
+        self.create_projects_table(connection)
+        self.create_project_components_table(connection)
+        self.create_sensor_readings_table(connection)
 
     # --------------------------------------------------------
     # Components Table
     # --------------------------------------------------------
 
     @staticmethod
-    def create_components_table(connection) -> None:
-        """Create the original components table."""
+    def create_components_table(
+        connection: sqlite3.Connection
+    ) -> None:
 
-        connection.execute("""
+        connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS components (
-
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
 
                 name TEXT NOT NULL,
@@ -232,21 +221,22 @@ class DatabaseManager:
                 notes TEXT,
 
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP
-
             )
-        """)
+            """
+        )
 
     # --------------------------------------------------------
     # Devices Table
     # --------------------------------------------------------
 
     @staticmethod
-    def create_devices_table(connection) -> None:
-        """Create the registered devices table."""
+    def create_devices_table(
+        connection: sqlite3.Connection
+    ) -> None:
 
-        connection.execute("""
+        connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS devices (
-
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
 
                 name TEXT NOT NULL,
@@ -260,50 +250,57 @@ class DatabaseManager:
                 mac_address TEXT,
 
                 status TEXT NOT NULL DEFAULT 'Offline'
-                    CHECK(status IN ('Online', 'Offline')),
+                    CHECK (
+                        status IN (
+                            'Online',
+                            'Offline'
+                        )
+                    ),
 
                 last_seen TEXT,
 
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP
-
             )
-        """)
+            """
+        )
 
     # --------------------------------------------------------
     # Projects Table
     # --------------------------------------------------------
 
     @staticmethod
-    def create_projects_table(connection) -> None:
-        """Create the engineering projects table."""
+    def create_projects_table(
+        connection: sqlite3.Connection
+    ) -> None:
 
-        connection.execute("""
+        connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS projects (
-
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
 
                 name TEXT NOT NULL,
 
                 description TEXT,
 
-                status TEXT DEFAULT 'Active',
+                status TEXT NOT NULL DEFAULT 'Active',
 
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP
-
             )
-        """)
+            """
+        )
 
     # --------------------------------------------------------
     # Project Components Table
     # --------------------------------------------------------
 
     @staticmethod
-    def create_project_components_table(connection) -> None:
-        """Create the project component assignment table."""
+    def create_project_components_table(
+        connection: sqlite3.Connection
+    ) -> None:
 
-        connection.execute("""
+        connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS project_components (
-
                 project_id INTEGER NOT NULL,
 
                 component_id INTEGER NOT NULL,
@@ -311,30 +308,34 @@ class DatabaseManager:
                 quantity_used INTEGER NOT NULL DEFAULT 1
                     CHECK(quantity_used > 0),
 
-                PRIMARY KEY (project_id, component_id),
+                PRIMARY KEY (
+                    project_id,
+                    component_id
+                ),
 
-                FOREIGN KEY (project_id)
+                FOREIGN KEY(project_id)
                     REFERENCES projects(id)
                     ON DELETE CASCADE,
 
-                FOREIGN KEY (component_id)
+                FOREIGN KEY(component_id)
                     REFERENCES components(id)
                     ON DELETE CASCADE
-
             )
-        """)
+            """
+        )
 
     # --------------------------------------------------------
     # Sensor Readings Table
     # --------------------------------------------------------
 
     @staticmethod
-    def create_sensor_readings_table(connection) -> None:
-        """Create the sensor readings table."""
+    def create_sensor_readings_table(
+        connection: sqlite3.Connection
+    ) -> None:
 
-        connection.execute("""
+        connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS sensor_readings (
-
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
 
                 device_id INTEGER NOT NULL,
@@ -349,126 +350,137 @@ class DatabaseManager:
 
                 timestamp TEXT DEFAULT CURRENT_TIMESTAMP,
 
-                FOREIGN KEY (device_id)
+                FOREIGN KEY(device_id)
                     REFERENCES devices(id)
                     ON DELETE CASCADE
-
             )
-        """)
+            """
+        )
 
     # --------------------------------------------------------
-    # Database Indexes
+    # Base Indexes
     # --------------------------------------------------------
 
     @staticmethod
-    def create_database_indexes(connection) -> None:
-        """Create indexes for the original database schema."""
+    def create_base_indexes(
+        connection: sqlite3.Connection
+    ) -> None:
 
-        connection.execute("""
+        indexes = (
+            """
             CREATE INDEX IF NOT EXISTS
-                idx_components_category
+            idx_components_category
             ON components(category)
-        """)
+            """,
 
-        connection.execute("""
+            """
             CREATE INDEX IF NOT EXISTS
-                idx_devices_status
+            idx_devices_status
             ON devices(status)
-        """)
+            """,
 
-        connection.execute("""
+            """
             CREATE INDEX IF NOT EXISTS
-                idx_sensor_readings_device_time
-            ON sensor_readings(device_id, timestamp)
-        """)
+            idx_sensor_readings_device
+            ON sensor_readings(device_id)
+            """,
 
-    # --------------------------------------------------------
-    # Schema Version
-    # --------------------------------------------------------
+            """
+            CREATE INDEX IF NOT EXISTS
+            idx_sensor_readings_timestamp
+            ON sensor_readings(timestamp)
+            """,
+        )
+
+        for statement in indexes:
+
+            connection.execute(statement)
+
+    # ========================================================
+    # SCHEMA INFORMATION
+    # ========================================================
 
     def get_schema_version(self) -> int:
         """Return the current database schema version."""
 
         with self.get_connection() as connection:
 
-            migration_manager = MigrationManager(
-                connection
-            )
+            row = connection.execute(
+                "PRAGMA user_version"
+            ).fetchone()
 
-            return migration_manager.get_schema_version()
-
-    # --------------------------------------------------------
-    # Migration Status
-    # --------------------------------------------------------
+            return int(row[0])
 
     def get_migration_status(self) -> dict:
-        """Return database migration information."""
+        """Return the current migration status."""
 
         with self.get_connection() as connection:
 
-            migration_manager = MigrationManager(
-                connection
-            )
+            manager = MigrationManager(connection)
 
-            return migration_manager.get_migration_status()
+            return manager.get_migration_status()
 
-    # --------------------------------------------------------
-    # Dashboard Statistics
-    # --------------------------------------------------------
+    # ========================================================
+    # DASHBOARD STATISTICS
+    # ========================================================
 
     def get_dashboard_statistics(self) -> dict:
-        """
-        Return statistics for the dashboard.
-
-        Preserves the original v0.1.0 dictionary structure.
-        """
+        """Return application-wide dashboard statistics."""
 
         with self.get_connection() as connection:
 
-            total_components = connection.execute("""
-                SELECT COUNT(*)
-                FROM components
-            """).fetchone()[0]
+            row = connection.execute(
+                """
+                SELECT
 
-            known_devices = connection.execute("""
-                SELECT COUNT(*)
-                FROM devices
-            """).fetchone()[0]
+                    (
+                        SELECT COUNT(*)
+                        FROM components
+                    ) AS total_components,
 
-            online_devices = connection.execute("""
-                SELECT COUNT(*)
-                FROM devices
-                WHERE status = ?
-            """, ("Online",)).fetchone()[0]
+                    (
+                        SELECT COUNT(*)
+                        FROM devices
+                    ) AS known_devices,
 
-            sensor_readings = connection.execute("""
-                SELECT COUNT(*)
-                FROM sensor_readings
-            """).fetchone()[0]
+                    (
+                        SELECT COUNT(*)
+                        FROM devices
+                        WHERE status = 'Online'
+                    ) AS online_devices,
 
-        return {
-            "total_components": total_components,
-            "known_devices": known_devices,
-            "online_devices": online_devices,
-            "sensor_readings": sensor_readings,
-        }
+                    (
+                        SELECT COUNT(*)
+                        FROM sensor_readings
+                    ) AS sensor_readings,
 
-    # --------------------------------------------------------
-    # Inventory Statistics
-    # --------------------------------------------------------
+                    (
+                        SELECT COUNT(*)
+                        FROM projects
+                    ) AS total_projects
+                """
+            ).fetchone()
+
+            return dict(row)
+
+    # ========================================================
+    # INVENTORY STATISTICS
+    # ========================================================
 
     def get_inventory_statistics(self) -> dict:
-        """Return advanced inventory statistics for v0.2.0."""
+        """Return advanced inventory statistics."""
 
         with self.get_connection() as connection:
 
-            statistics = connection.execute("""
+            row = connection.execute(
+                """
                 SELECT
 
                     COUNT(*) AS total_components,
 
                     COALESCE(
-                        SUM(quantity), 0
+                        SUM(quantity),
+                        0
                     ) AS total_quantity,
 
                     COALESCE(
@@ -478,7 +490,8 @@ class DatabaseManager:
                                 THEN 1
                                 ELSE 0
                             END
-                        ), 0
+                        ),
+                        0
                     ) AS out_of_stock,
 
                     COALESCE(
@@ -489,77 +502,44 @@ class DatabaseManager:
                                 THEN 1
                                 ELSE 0
                             END
-                        ), 0
+                        ),
+                        0
                     ) AS low_stock_components,
 
                     COUNT(
-                        DISTINCT category
+                        DISTINCT category COLLATE NOCASE
                     ) AS total_categories,
 
-                    COALESCE(
-                        SUM(quantity * unit_cost), 0.0
+                    ROUND(
+                        COALESCE(
+                            SUM(quantity * unit_cost),
+                            0.0
+                        ),
+                        2
                     ) AS inventory_value
 
                 FROM components
+                """
+            ).fetchone()
 
-            """).fetchone()
-
-        return {
-            "total_components": statistics[
-                "total_components"
-            ],
-
-            "total_quantity": statistics[
-                "total_quantity"
-            ],
-
-            "out_of_stock": statistics[
-                "out_of_stock"
-            ],
-
-            "low_stock_components": statistics[
-                "low_stock_components"
-            ],
-
-            "total_categories": statistics[
-                "total_categories"
-            ],
-
-            "inventory_value": round(
-                float(statistics["inventory_value"]),
-                2
-            ),
-        }
-
-    # --------------------------------------------------------
-    # Inventory Valuation
-    # --------------------------------------------------------
+            return dict(row)
 
     def get_inventory_value(self) -> float:
         """Return the estimated total inventory value."""
 
-        with self.get_connection() as connection:
+        statistics = self.get_inventory_statistics()
 
-            result = connection.execute("""
-                SELECT COALESCE(
-                    SUM(quantity * unit_cost),
-                    0.0
-                )
-                FROM components
-            """).fetchone()[0]
+        return float(
+            statistics["inventory_value"]
+        )
 
-        return round(float(result), 2)
-
-    # --------------------------------------------------------
-    # Low Stock Components
-    # --------------------------------------------------------
-
-    def get_low_stock_components(self) -> list:
-        """Return components at or below their stock threshold."""
+    def get_low_stock_components(self) -> list[dict]:
+        """Return components at or below their threshold."""
 
         with self.get_connection() as connection:
 
-            rows = connection.execute("""
+            rows = connection.execute(
+                """
                 SELECT *
                 FROM components
 
@@ -569,94 +549,748 @@ class DatabaseManager:
                 ORDER BY
                     quantity ASC,
                     name COLLATE NOCASE ASC
+                """
+            ).fetchall()
 
-            """).fetchall()
+            return [dict(row) for row in rows]
 
-        return [dict(row) for row in rows]
-
-    # --------------------------------------------------------
-    # Out-of-Stock Components
-    # --------------------------------------------------------
-
-    def get_out_of_stock_components(self) -> list:
-        """Return components with no available stock."""
+    def get_out_of_stock_components(self) -> list[dict]:
+        """Return components with zero available stock."""
 
         with self.get_connection() as connection:
 
-            rows = connection.execute("""
+            rows = connection.execute(
+                """
                 SELECT *
                 FROM components
 
                 WHERE quantity = 0
 
                 ORDER BY name COLLATE NOCASE ASC
+                """
+            ).fetchall()
 
-            """).fetchall()
-
-        return [dict(row) for row in rows]
-
-    # --------------------------------------------------------
-    # Stock Transaction Count
-    # --------------------------------------------------------
+            return [dict(row) for row in rows]
 
     def get_stock_transaction_count(self) -> int:
         """Return the total number of stock transactions."""
 
         with self.get_connection() as connection:
 
-            result = connection.execute("""
+            row = connection.execute(
+                """
                 SELECT COUNT(*)
                 FROM stock_transactions
-            """).fetchone()[0]
+                """
+            ).fetchone()
 
-        return int(result)
+            return int(row[0])
 
-    # --------------------------------------------------------
-    # Database Integrity
-    # --------------------------------------------------------
+    # ========================================================
+    # DEVICE STATISTICS - VERSION 0.3.0
+    # ========================================================
 
-    def check_database_integrity(self) -> bool:
-        """Check SQLite database integrity."""
+    def get_device_statistics(self) -> dict:
+        """Return registered device and discovery statistics."""
 
         with self.get_connection() as connection:
 
-            results = connection.execute(
+            row = connection.execute(
+                """
+                SELECT
+
+                    COUNT(*) AS total_devices,
+
+                    COALESCE(
+                        SUM(
+                            CASE
+                                WHEN discovery_status = 'Online'
+                                THEN 1 ELSE 0
+                            END
+                        ),
+                        0
+                    ) AS online_devices,
+
+                    COALESCE(
+                        SUM(
+                            CASE
+                                WHEN discovery_status = 'Offline'
+                                THEN 1 ELSE 0
+                            END
+                        ),
+                        0
+                    ) AS offline_devices,
+
+                    COALESCE(
+                        SUM(
+                            CASE
+                                WHEN discovery_status = 'Unknown'
+                                THEN 1 ELSE 0
+                            END
+                        ),
+                        0
+                    ) AS unknown_devices,
+
+                    COALESCE(
+                        SUM(
+                            CASE
+                                WHEN connection_type = 'Network'
+                                THEN 1 ELSE 0
+                            END
+                        ),
+                        0
+                    ) AS network_devices,
+
+                    COALESCE(
+                        SUM(
+                            CASE
+                                WHEN connection_type = 'USB'
+                                THEN 1 ELSE 0
+                            END
+                        ),
+                        0
+                    ) AS usb_devices,
+
+                    COALESCE(
+                        SUM(
+                            CASE
+                                WHEN connection_type = 'Manual'
+                                THEN 1 ELSE 0
+                            END
+                        ),
+                        0
+                    ) AS manual_devices,
+
+                    COALESCE(
+                        SUM(
+                            CASE
+                                WHEN first_discovered IS NOT NULL
+                                THEN 1 ELSE 0
+                            END
+                        ),
+                        0
+                    ) AS discovered_devices
+
+                FROM devices
+                """
+            ).fetchone()
+
+            return dict(row)
+
+    # --------------------------------------------------------
+    # Device Type Statistics
+    # --------------------------------------------------------
+
+    def get_device_type_statistics(self) -> list[dict]:
+        """Group registered devices by device type."""
+
+        with self.get_connection() as connection:
+
+            rows = connection.execute(
+                """
+                SELECT
+
+                    device_type,
+
+                    COUNT(*) AS device_count,
+
+                    SUM(
+                        CASE
+                            WHEN discovery_status = 'Online'
+                            THEN 1 ELSE 0
+                        END
+                    ) AS online_count,
+
+                    SUM(
+                        CASE
+                            WHEN discovery_status = 'Offline'
+                            THEN 1 ELSE 0
+                        END
+                    ) AS offline_count,
+
+                    SUM(
+                        CASE
+                            WHEN discovery_status = 'Unknown'
+                            THEN 1 ELSE 0
+                        END
+                    ) AS unknown_count
+
+                FROM devices
+
+                GROUP BY device_type COLLATE NOCASE
+
+                ORDER BY
+                    device_count DESC,
+                    device_type COLLATE NOCASE ASC
+                """
+            ).fetchall()
+
+            return [dict(row) for row in rows]
+
+    # --------------------------------------------------------
+    # Connection Type Statistics
+    # --------------------------------------------------------
+
+    def get_connection_type_statistics(self) -> list[dict]:
+        """Group devices by connection type."""
+
+        with self.get_connection() as connection:
+
+            rows = connection.execute(
+                """
+                SELECT
+                    connection_type,
+                    COUNT(*) AS device_count
+
+                FROM devices
+
+                GROUP BY connection_type
+
+                ORDER BY connection_type
+                """
+            ).fetchall()
+
+            return [dict(row) for row in rows]
+
+    # --------------------------------------------------------
+    # Discovery Method Statistics
+    # --------------------------------------------------------
+
+    def get_discovery_method_statistics(self) -> list[dict]:
+        """Group registered devices by discovery method."""
+
+        with self.get_connection() as connection:
+
+            rows = connection.execute(
+                """
+                SELECT
+                    discovery_method,
+                    COUNT(*) AS device_count
+
+                FROM devices
+
+                GROUP BY discovery_method
+
+                ORDER BY discovery_method
+                """
+            ).fetchall()
+
+            return [dict(row) for row in rows]
+
+    # --------------------------------------------------------
+    # Devices by Discovery Status
+    # --------------------------------------------------------
+
+    def get_devices_by_status(
+        self,
+        status: str
+    ) -> list[dict]:
+        """Return devices matching a stored discovery status."""
+
+        if not isinstance(status, str):
+
+            raise ValueError(
+                "Device status must be a string."
+            )
+
+        status = status.strip().title()
+
+        if status not in (
+            "Online",
+            "Offline",
+            "Unknown"
+        ):
+
+            raise ValueError(
+                "Invalid device discovery status."
+            )
+
+        with self.get_connection() as connection:
+
+            rows = connection.execute(
+                """
+                SELECT *
+                FROM devices
+
+                WHERE discovery_status = ?
+
+                ORDER BY name COLLATE NOCASE ASC
+                """,
+                (status,)
+            ).fetchall()
+
+            return [dict(row) for row in rows]
+
+    def get_online_devices(self) -> list[dict]:
+        """Return devices recorded as online."""
+
+        return self.get_devices_by_status("Online")
+
+    def get_offline_devices(self) -> list[dict]:
+        """Return devices recorded as offline."""
+
+        return self.get_devices_by_status("Offline")
+
+    def get_unknown_devices(self) -> list[dict]:
+        """Return devices with unknown discovery status."""
+
+        return self.get_devices_by_status("Unknown")
+
+    # ========================================================
+    # DISCOVERY SESSION STATISTICS
+    # ========================================================
+
+    def get_discovery_statistics(self) -> dict:
+        """Return historical discovery session statistics."""
+
+        with self.get_connection() as connection:
+
+            row = connection.execute(
+                """
+                SELECT
+
+                    COUNT(*) AS total_sessions,
+
+                    COALESCE(
+                        SUM(
+                            CASE
+                                WHEN status = 'Completed'
+                                THEN 1 ELSE 0
+                            END
+                        ),
+                        0
+                    ) AS completed_sessions,
+
+                    COALESCE(
+                        SUM(
+                            CASE
+                                WHEN status = 'Failed'
+                                THEN 1 ELSE 0
+                            END
+                        ),
+                        0
+                    ) AS failed_sessions,
+
+                    COALESCE(
+                        SUM(
+                            CASE
+                                WHEN status = 'Cancelled'
+                                THEN 1 ELSE 0
+                            END
+                        ),
+                        0
+                    ) AS cancelled_sessions,
+
+                    COALESCE(
+                        SUM(
+                            CASE
+                                WHEN status = 'Running'
+                                THEN 1 ELSE 0
+                            END
+                        ),
+                        0
+                    ) AS running_sessions,
+
+                    COALESCE(
+                        SUM(
+                            CASE
+                                WHEN status = 'Completed'
+                                THEN devices_found
+                                ELSE 0
+                            END
+                        ),
+                        0
+                    ) AS total_devices_found,
+
+                    (
+                        SELECT COUNT(*)
+                        FROM discovery_records
+                    ) AS total_discovery_records,
+
+                    (
+                        SELECT COUNT(*)
+                        FROM discovery_records
+                        WHERE registered_device_id IS NOT NULL
+                    ) AS registered_discovery_records,
+
+                    MAX(
+                        CASE
+                            WHEN status = 'Completed'
+                            THEN completed_at
+                        END
+                    ) AS last_discovery_time
+
+                FROM discovery_sessions
+                """
+            ).fetchone()
+
+            return dict(row)
+
+    # --------------------------------------------------------
+    # Latest Discovery Session
+    # --------------------------------------------------------
+
+    def get_latest_discovery_session(self) -> dict | None:
+        """Return the most recently started discovery session."""
+
+        with self.get_connection() as connection:
+
+            row = connection.execute(
+                """
+                SELECT *
+                FROM discovery_sessions
+
+                ORDER BY
+                    started_at DESC,
+                    id DESC
+
+                LIMIT 1
+                """
+            ).fetchone()
+
+            return dict(row) if row is not None else None
+
+    # --------------------------------------------------------
+    # Recent Discovery Sessions
+    # --------------------------------------------------------
+
+    def get_recent_discovery_sessions(
+        self,
+        limit: int = 10
+    ) -> list[dict]:
+        """Return recent discovery sessions."""
+
+        self.validate_limit(limit)
+
+        with self.get_connection() as connection:
+
+            rows = connection.execute(
+                """
+                SELECT *
+                FROM discovery_sessions
+
+                ORDER BY
+                    started_at DESC,
+                    id DESC
+
+                LIMIT ?
+                """,
+                (limit,)
+            ).fetchall()
+
+            return [dict(row) for row in rows]
+
+    # --------------------------------------------------------
+    # Recent Discovery Records
+    # --------------------------------------------------------
+
+    def get_recent_discovery_records(
+        self,
+        limit: int = 25
+    ) -> list[dict]:
+        """Return recent device discovery observations."""
+
+        self.validate_limit(limit)
+
+        with self.get_connection() as connection:
+
+            rows = connection.execute(
+                """
+                SELECT
+
+                    discovery_records.*,
+
+                    discovery_sessions.discovery_type,
+
+                    discovery_sessions.status
+                        AS session_status
+
+                FROM discovery_records
+
+                INNER JOIN discovery_sessions
+
+                    ON discovery_records.session_id =
+                       discovery_sessions.id
+
+                ORDER BY
+                    discovery_records.discovered_at DESC,
+                    discovery_records.id DESC
+
+                LIMIT ?
+                """,
+                (limit,)
+            ).fetchall()
+
+            return [dict(row) for row in rows]
+
+    # --------------------------------------------------------
+    # Discovery Record Count
+    # --------------------------------------------------------
+
+    def get_discovery_record_count(self) -> int:
+        """Return the number of discovery observations."""
+
+        with self.get_connection() as connection:
+
+            row = connection.execute(
+                """
+                SELECT COUNT(*)
+                FROM discovery_records
+                """
+            ).fetchone()
+
+            return int(row[0])
+
+    # --------------------------------------------------------
+    # Discovery Session Count
+    # --------------------------------------------------------
+
+    def get_discovery_session_count(self) -> int:
+        """Return the number of discovery sessions."""
+
+        with self.get_connection() as connection:
+
+            row = connection.execute(
+                """
+                SELECT COUNT(*)
+                FROM discovery_sessions
+                """
+            ).fetchone()
+
+            return int(row[0])
+
+    # --------------------------------------------------------
+    # Recently Discovered Registered Devices
+    # --------------------------------------------------------
+
+    def get_recently_discovered_devices(
+        self,
+        limit: int = 10
+    ) -> list[dict]:
+        """Return recently observed registered devices."""
+
+        self.validate_limit(limit)
+
+        with self.get_connection() as connection:
+
+            rows = connection.execute(
+                """
+                SELECT *
+                FROM devices
+
+                WHERE last_discovered IS NOT NULL
+
+                ORDER BY
+                    last_discovered DESC,
+                    id DESC
+
+                LIMIT ?
+                """,
+                (limit,)
+            ).fetchall()
+
+            return [dict(row) for row in rows]
+
+    # --------------------------------------------------------
+    # Network Dashboard Data
+    # --------------------------------------------------------
+
+    def get_network_dashboard_data(self) -> dict:
+        """Collect discovery-related dashboard information."""
+
+        return {
+            "device_statistics":
+                self.get_device_statistics(),
+
+            "discovery_statistics":
+                self.get_discovery_statistics(),
+
+            "device_types":
+                self.get_device_type_statistics(),
+
+            "connection_types":
+                self.get_connection_type_statistics(),
+
+            "discovery_methods":
+                self.get_discovery_method_statistics(),
+
+            "latest_session":
+                self.get_latest_discovery_session(),
+
+            "recent_sessions":
+                self.get_recent_discovery_sessions(10),
+
+            "recent_records":
+                self.get_recent_discovery_records(10),
+
+            "recent_devices":
+                self.get_recently_discovered_devices(10),
+        }
+
+    # ========================================================
+    # DATABASE VALIDATION
+    # ========================================================
+
+    @staticmethod
+    def validate_limit(limit: int) -> None:
+        """Validate a positive query result limit."""
+
+        if type(limit) is not int or limit <= 0:
+
+            raise ValueError(
+                "Query limit must be a positive integer."
+            )
+
+    def check_database_integrity(self) -> bool:
+        """Check the structural integrity of the database."""
+
+        with self.get_connection() as connection:
+
+            rows = connection.execute(
                 "PRAGMA integrity_check"
             ).fetchall()
 
-        return (
-            len(results) == 1
-            and results[0][0] == "ok"
-        )
+            results = [row[0] for row in rows]
 
-    # --------------------------------------------------------
-    # Foreign Key Integrity
-    # --------------------------------------------------------
+            valid = results == ["ok"]
 
-    def check_foreign_key_integrity(self) -> list:
-        """Return any foreign key constraint violations."""
+            if not valid:
+
+                LOGGER.error(
+                    "Database integrity check failed: %s",
+                    results
+                )
+
+            return valid
+
+    def check_foreign_key_integrity(self) -> list[dict]:
+        """Return foreign key violations, if any."""
 
         with self.get_connection() as connection:
 
-            violations = connection.execute(
+            rows = connection.execute(
                 "PRAGMA foreign_key_check"
             ).fetchall()
 
-        return [
-            dict(violation)
-            for violation in violations
-        ]
+            return [dict(row) for row in rows]
 
-    # --------------------------------------------------------
-    # Database Information
-    # --------------------------------------------------------
+    # ========================================================
+    # DATABASE BACKUP
+    # ========================================================
+
+    def backup_database(
+        self,
+        destination,
+        overwrite: bool = False
+    ) -> Path:
+        """Create a consistent SQLite database backup."""
+
+        destination = Path(destination)
+
+        if not self.database_path.is_file():
+
+            raise FileNotFoundError(
+                "Source database does not exist."
+            )
+
+        if (
+            destination.resolve()
+            == self.database_path.resolve()
+        ):
+
+            raise ValueError(
+                "Backup destination cannot be "
+                "the source database."
+            )
+
+        destination.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        if destination.exists() and not overwrite:
+
+            raise FileExistsError(
+                f"Backup already exists: {destination}"
+            )
+
+        import tempfile
+
+        temporary_path = None
+
+        try:
+
+            with tempfile.NamedTemporaryFile(
+                dir=destination.parent,
+                suffix=".db",
+                delete=False
+            ) as temporary_file:
+
+                temporary_path = Path(
+                    temporary_file.name
+                )
+
+            with self.get_connection() as source:
+
+                target = sqlite3.connect(
+                    str(temporary_path)
+                )
+
+                try:
+
+                    source.backup(target)
+
+                    result = target.execute(
+                        "PRAGMA integrity_check"
+                    ).fetchall()
+
+                    if result != [("ok",)]:
+
+                        raise sqlite3.DatabaseError(
+                            "Backup integrity check failed."
+                        )
+
+                finally:
+
+                    target.close()
+
+            if overwrite:
+
+                temporary_path.replace(destination)
+
+            else:
+
+                # Publish without replacing an existing file.
+                os.link(temporary_path, destination)
+
+                temporary_path.unlink()
+
+            LOGGER.info(
+                "Database backup created: %s",
+                destination
+            )
+
+            return destination
+
+        finally:
+
+            if temporary_path is not None:
+
+                temporary_path.unlink(
+                    missing_ok=True
+                )
+
+    # ========================================================
+    # DATABASE INFORMATION
+    # ========================================================
 
     def get_database_information(self) -> dict:
-        """Return general database information."""
+        """Return database metadata and schema information."""
 
         with self.get_connection() as connection:
 
-            tables = connection.execute("""
+            rows = connection.execute(
+                """
                 SELECT name
                 FROM sqlite_master
 
@@ -664,11 +1298,21 @@ class DatabaseManager:
                 AND name NOT LIKE 'sqlite_%'
 
                 ORDER BY name
+                """
+            ).fetchall()
 
-            """).fetchall()
+            tables = [row["name"] for row in rows]
 
-            sqlite_version = connection.execute(
-                "SELECT sqlite_version()"
+            schema_version = connection.execute(
+                "PRAGMA user_version"
+            ).fetchone()[0]
+
+            journal_mode = connection.execute(
+                "PRAGMA journal_mode"
+            ).fetchone()[0]
+
+            foreign_keys = connection.execute(
+                "PRAGMA foreign_keys"
             ).fetchone()[0]
 
         database_size = (
@@ -678,98 +1322,79 @@ class DatabaseManager:
         )
 
         return {
-            "database_path": str(self.database_path),
+            "database_path":
+                str(self.database_path),
 
-            "database_exists": self.database_path.exists(),
+            "database_exists":
+                self.database_path.exists(),
 
-            "database_size_bytes": database_size,
+            "database_size_bytes":
+                database_size,
 
-            "sqlite_version": sqlite_version,
+            "sqlite_version":
+                sqlite3.sqlite_version,
 
-            "schema_version": self.get_schema_version(),
+            "schema_version":
+                int(schema_version),
 
-            "target_schema_version": CURRENT_SCHEMA_VERSION,
+            "target_schema_version":
+                CURRENT_SCHEMA_VERSION,
 
-            "table_count": len(tables),
+            "journal_mode":
+                journal_mode,
 
-            "tables": [
-                table["name"]
-                for table in tables
-            ],
+            "foreign_keys_enabled":
+                bool(foreign_keys),
+
+            "table_count":
+                len(tables),
+
+            "tables":
+                tables,
         }
 
 
 # ============================================================
-# DIRECT EXECUTION
+# DEVELOPMENT ENTRY POINT
 # ============================================================
 
 if __name__ == "__main__":
 
     logging.basicConfig(
         level=logging.INFO,
-        format="%(levelname)s: %(message)s"
+        format="%(levelname)s | %(message)s"
     )
 
-    try:
+    # Use a temporary database for standalone diagnostics.
 
-        database = DatabaseManager()
+    from tempfile import TemporaryDirectory
+    from pprint import pprint
+
+    with TemporaryDirectory() as directory:
+
+        database = DatabaseManager(
+            Path(directory) / "diagnostics.db"
+        )
 
         database.initialize_database()
 
-        print(
-            "\nCircuitVault database initialized successfully."
-        )
+        print("\nDATABASE INFORMATION")
+        pprint(database.get_database_information())
 
-        print("\nDatabase Information")
-        print("-" * 50)
+        print("\nINVENTORY STATISTICS")
+        pprint(database.get_inventory_statistics())
 
-        for key, value in (
-            database.get_database_information().items()
-        ):
-            print(f"{key}: {value}")
+        print("\nDEVICE STATISTICS")
+        pprint(database.get_device_statistics())
 
-        print("\nDashboard Statistics")
-        print("-" * 50)
+        print("\nDISCOVERY STATISTICS")
+        pprint(database.get_discovery_statistics())
 
-        for key, value in (
-            database.get_dashboard_statistics().items()
-        ):
-            print(f"{key}: {value}")
+        print("\nMIGRATION STATUS")
+        pprint(database.get_migration_status())
 
-        print("\nInventory Statistics")
-        print("-" * 50)
+        print("\nDATABASE INTEGRITY")
+        print(database.check_database_integrity())
 
-        for key, value in (
-            database.get_inventory_statistics().items()
-        ):
-            print(f"{key}: {value}")
-
-        print("\nMigration Status")
-        print("-" * 50)
-
-        for key, value in (
-            database.get_migration_status().items()
-        ):
-            print(f"{key}: {value}")
-
-        print("\nDatabase Integrity")
-        print("-" * 50)
-
-        print(
-            "Integrity check:",
-            database.check_database_integrity()
-        )
-
-        print(
-            "Foreign key violations:",
-            database.check_foreign_key_integrity()
-        )
-
-    except Exception as error:
-
-        LOGGER.exception(
-            "Database initialization failed: %s",
-            error
-        )
-
-        sys.exit(1)
+        print("\nFOREIGN KEY VIOLATIONS")
+        pprint(database.check_foreign_key_integrity())
