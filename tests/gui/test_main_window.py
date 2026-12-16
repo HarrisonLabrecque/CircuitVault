@@ -1,15 +1,40 @@
+"""CircuitVault v0.3.0 - Main Window Tests.
+
+Uses the real DevicesPage and retains placeholders for
+SensorsPage and ProjectsPage.
+
+Runtime verification pending.
+"""
+
 import pytest
+
 from PySide6.QtWidgets import QWidget
 
-@pytest.mark.parametrize("key", ["dashboard","components","devices","sensors","projects"])
+import app.main_window as module
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "dashboard",
+        "components",
+        "devices",
+        "sensors",
+        "projects",
+    ],
+)
 def test_navigation(qtbot, database, monkeypatch, key):
-    import app.main_window as module
-    # Stub legacy pages: their database contracts have not been verified.
-    for name in ("DevicesPage","SensorsPage","ProjectsPage"):
-        monkeypatch.setattr(module,name,QWidget)
+
+    # Only replace pages that have not yet been upgraded.
+    monkeypatch.setattr(module, "SensorsPage", QWidget)
+    monkeypatch.setattr(module, "ProjectsPage", QWidget)
+
     window = module.MainWindow(database=database)
+
     qtbot.addWidget(window)
+
     window.navigate_to_page(key)
-    assert window.current_page == key
-    assert window.page_container.currentWidget() is window.get_page(key)
+
+    assert window.get_current_page_name() == key
+    assert window.get_current_page() is window.pages[key]
     assert window.navigation_buttons[key].isChecked()

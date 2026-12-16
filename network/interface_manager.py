@@ -1,6 +1,10 @@
 """
 CircuitVault - Network Interface Manager
-Version: 0.3.0
+Version: 0.3.1
+Revision: Adapter-scoped dual-stack discovery
+
+Discovery remains explicitly bound to the selected adapter.
+Hardware validation on Windows and Raspberry Pi is pending.
 
 Responsibilities:
     - Enumerate local network interfaces
@@ -802,7 +806,87 @@ class InterfaceManager:
 
                 addresses.append(address)
 
+        LOGGER.info(
+            "Selected discovery interface: %s | IPv4: %s | Networks: %s",
+            interface.name, addresses, interface.ipv4_networks
+        )
         return addresses
+
+    def get_mdns_bindings(self, interface_name: str) -> dict:
+        """Return the existing IPv4 bindings and a verified IPv6 interface index.
+
+        Never fall back to all interfaces. Windows adapter names and socket
+        interface names may differ; prefer the scope of the selected adapter.
+        """
+        ipv4 = self.get_discovery_addresses(interface_name)
+        interface = self.get_interface(interface_name, refresh=False)
+        ipv6 = [a for a in interface.ipv6_addresses
+                if not (ipaddress.IPv6Address(a).is_loopback
+                        or ipaddress.IPv6Address(a).is_unspecified
+                        or ipaddress.IPv6Address(a).is_multicast)]
+        index = None
+        if ipv6:
+            # A numeric scope on a link-local address identifies the adapter.
+            scopes = {int(a.rsplit("%", 1)[1]) for a in ipv6
+                      if ipaddress.IPv6Address(a).is_link_local
+                      and "%" in a and a.rsplit("%", 1)[1].isdigit()
+                      and int(a.rsplit("%", 1)[1]) > 0}
+            if len(scopes) == 1:
+                index = scopes.pop()
+            elif not scopes:
+                try:
+                    index = socket.if_nametoindex(interface.name)
+                except (OSError, ValueError):
+                    # ifaddr is a dependency of Zeroconf. Match IPv4 addresses
+                    # to find the adapter index if Windows uses another name.
+                    try:
+                        import ifaddr
+                        matches = {adapter.index for adapter in ifaddr.get_adapters()
+                                   if getattr(adapter, "index", None)
+                                   and any(isinstance(ip.ip, str) and ip.ip in ipv4
+                                           for ip in adapter.ips)}
+                        if len(matches) == 1:
+                            index = matches.pop()
+                    except Exception as error:
+                        LOGGER.debug("Adapter index lookup failed: %s", error)
+        if not isinstance(index, int) or index <= 0:
+            index = None
+        if ipv6 and index is None:
+            LOGGER.warning("IPv6 adapter index unavailable for %s; using IPv4.",
+                           interface_name)
+        return {"ipv4": ipv4, "ipv6": ipv6, "ipv6_index": index}
+
+    def get_interface_diagnostics(self, interface_name: str) -> dict:
+        """Report adapter configuration without sending network traffic."""
+        interface = self.get_interface(interface_name)
+        if interface is None:
+            raise InterfaceManagerError(f"Interface not found: {interface_name}")
+        data = interface.to_dict()
+        data["discovery_addresses"] = (
+            self.get_discovery_addresses(interface_name, refresh=False)
+            if interface.is_discovery_eligible else []
+        )
+        data["warnings"] = []
+        if not interface.is_up:
+            data["warnings"].append("Interface is inactive.")
+        if not interface.has_ipv4:
+            data["warnings"].append("No IPv4 address configured.")
+        if interface.is_virtual:
+            data["warnings"].append("Virtual adapter; verify network selection.")
+        if any(ipaddress.IPv4Address(a).is_link_local for a in interface.ipv4_addresses):
+            data["warnings"].append("IPv4 link-local address present; verify connectivity.")
+        if not interface.ipv4_networks:
+            data["warnings"].append("No IPv4 subnet information available.")
+        return data
+
+    def get_matching_interfaces(self, target_address: str) -> list[NetworkInterface]:
+        """Compare a known IPv4 address against configured local subnets."""
+        target = ipaddress.IPv4Address(target_address)
+        return [
+            interface for interface in self.get_discovery_interfaces()
+            if any(target in ipaddress.IPv4Network(network)
+                   for network in interface.ipv4_networks)
+        ]
 
     # ========================================================
     # LOCAL NETWORK INFORMATION
@@ -1090,3 +1174,14 @@ if __name__ == "__main__":
         if preferred is not None
         else "No eligible interface found."
     )
+
+    target = input("\nKnown device IPv4 address (optional): ").strip()
+    if target:
+        try:
+            matches = manager.get_matching_interfaces(target)
+            if not matches:
+                print("No eligible adapter has a matching configured subnet.")
+            for interface in matches:
+                pprint(manager.get_interface_diagnostics(interface.name))
+        except ValueError as error:
+            print(f"Invalid IPv4 address: {error}")

@@ -1,61 +1,66 @@
 """
 CircuitVault - Dashboard Page
-Version: 0.2.0
+Version: 0.3.0
+File: app/pages/dashboard_page.py
 
 Responsibilities:
-    - Display application overview
     - Display inventory statistics
-    - Display inventory valuation
-    - Display stock availability
-    - Display device and sensor statistics
-    - Display low-stock alerts
-    - Display out-of-stock components
-    - Display category statistics
-    - Display reorder recommendations
+    - Display registered device statistics
+    - Display network and USB discovery statistics
+    - Display recent discovery sessions
+    - Display recently discovered devices
+    - Display stock alerts and reorder recommendations
     - Display recent stock transactions
-    - Refresh dashboard information
+    - Display sensor and project statistics
+    - Provide quick navigation
+
+Integration notes:
+    - Uses SQLite schema version 3.
+    - DiscoveryService is optional for backward compatibility.
+    - Device status represents recorded presence, not live monitoring.
+    - Runtime integration testing remains pending.
 """
 
 import logging
 
 from datetime import datetime
-from decimal import Decimal
+from typing import Optional
 
-from PySide6.QtCore import Qt, Signal
-
-from PySide6.QtGui import QColor
+from PySide6.QtCore import Qt, Signal, Slot
 
 from PySide6.QtWidgets import (
     QWidget,
+    QLabel,
+    QPushButton,
     QVBoxLayout,
     QHBoxLayout,
     QGridLayout,
-    QLabel,
-    QPushButton,
-    QFrame,
     QScrollArea,
+    QFrame,
     QTableWidget,
     QTableWidgetItem,
     QHeaderView,
     QAbstractItemView,
     QProgressBar,
     QMessageBox,
-    QSizePolicy,
 )
 
 from database.database import DatabaseManager
+from database.component_repository import ComponentRepository
+
 from services.inventory_service import InventoryService
+from services.discovery_service import DiscoveryService
 
 
 LOGGER = logging.getLogger(__name__)
 
 
 # ============================================================
-# DASHBOARD METRIC CARD
+# DASHBOARD CARD
 # ============================================================
 
 class DashboardCard(QFrame):
-    """Reusable dashboard metric card."""
+    """Reusable dashboard statistics card."""
 
     def __init__(
         self,
@@ -63,73 +68,49 @@ class DashboardCard(QFrame):
         value: str = "0",
         description: str = "",
         status: str = "normal",
-        parent=None
+        parent: Optional[QWidget] = None,
     ):
 
         super().__init__(parent)
 
         self.setObjectName("DashboardCard")
-
         self.setProperty("cardStatus", status)
 
-        self.setMinimumHeight(110)
-
-        self.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
-            QSizePolicy.Policy.Preferred
-        )
-
         layout = QVBoxLayout(self)
-
-        layout.setContentsMargins(16, 14, 16, 14)
-
+        layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(8)
 
         self.title_label = QLabel(title)
-
         self.title_label.setObjectName("CardTitle")
+        self.title_label.setWordWrap(True)
 
-        self.value_label = QLabel(value)
-
+        self.value_label = QLabel(str(value))
         self.value_label.setObjectName("CardValue")
 
         self.description_label = QLabel(description)
-
         self.description_label.setObjectName(
             "CardDescription"
         )
-
         self.description_label.setWordWrap(True)
 
         layout.addWidget(self.title_label)
-
         layout.addWidget(self.value_label)
-
         layout.addWidget(self.description_label)
 
-        layout.addStretch()
-
     def set_value(self, value) -> None:
-        """Update the displayed metric."""
 
         self.value_label.setText(str(value))
 
     def set_description(self, description: str) -> None:
-        """Update the metric description."""
 
         self.description_label.setText(description)
 
     def set_status(self, status: str) -> None:
-        """Update the card's stylesheet status."""
 
         self.setProperty("cardStatus", status)
 
-        style = self.style()
-
-        style.unpolish(self)
-
-        style.polish(self)
-
+        self.style().unpolish(self)
+        self.style().polish(self)
         self.update()
 
 
@@ -138,13 +119,13 @@ class DashboardCard(QFrame):
 # ============================================================
 
 class DashboardSection(QFrame):
-    """Reusable container for dashboard sections."""
+    """Reusable dashboard content section."""
 
     def __init__(
         self,
         title: str,
         description: str = "",
-        parent=None
+        parent: Optional[QWidget] = None,
     ):
 
         super().__init__(parent)
@@ -154,40 +135,35 @@ class DashboardSection(QFrame):
         self.content_layout = QVBoxLayout(self)
 
         self.content_layout.setContentsMargins(
-            16, 16, 16, 16
+            18, 18, 18, 18
         )
 
         self.content_layout.setSpacing(12)
 
-        self.title_label = QLabel(title)
+        title_label = QLabel(title)
+        title_label.setObjectName("SectionTitle")
 
-        self.title_label.setObjectName("SectionTitle")
-
-        self.content_layout.addWidget(
-            self.title_label
-        )
+        self.content_layout.addWidget(title_label)
 
         if description:
 
-            self.description_label = QLabel(description)
+            description_label = QLabel(description)
 
-            self.description_label.setWordWrap(True)
-
-            self.description_label.setObjectName(
+            description_label.setObjectName(
                 "SectionDescription"
             )
 
+            description_label.setWordWrap(True)
+
             self.content_layout.addWidget(
-                self.description_label
+                description_label
             )
 
     def add_widget(self, widget: QWidget) -> None:
-        """Add a widget to the dashboard section."""
 
         self.content_layout.addWidget(widget)
 
     def add_layout(self, layout) -> None:
-        """Add a layout to the dashboard section."""
 
         self.content_layout.addLayout(layout)
 
@@ -197,54 +173,60 @@ class DashboardSection(QFrame):
 # ============================================================
 
 class DashboardPage(QWidget):
-    """CircuitVault application overview and inventory analytics."""
+    """Central inventory and hardware monitoring dashboard."""
 
     navigation_requested = Signal(str)
 
-    MAX_ALERT_ROWS = 10
-
-    MAX_TRANSACTION_ROWS = 10
-
-    MAX_REORDER_ROWS = 10
-
-    STOCK_COLORS = {
-        "In Stock": "#16a34a",
-        "Low Stock": "#d97706",
-        "Out of Stock": "#dc2626",
-    }
-
     def __init__(
         self,
-        database: DatabaseManager,
-        inventory_service: InventoryService,
-        parent=None
+        database: Optional[DatabaseManager] = None,
+        inventory_service: Optional[InventoryService] = None,
+        parent: Optional[QWidget] = None,
+        *,
+        discovery_service: Optional[DiscoveryService] = None,
     ):
 
         super().__init__(parent)
 
-        self.database = database
+        self.database = (
+            database
+            if database is not None
+            else DatabaseManager()
+        )
 
-        self.inventory_service = inventory_service
+        if database is None:
+
+            self.database.initialize_database()
+
+        self.inventory_service = (
+            inventory_service
+            if inventory_service is not None
+            else InventoryService(
+                ComponentRepository(self.database)
+            )
+        )
+
+        self.discovery_service = discovery_service
+
+        self.inventory_cards = {}
+        self.device_cards = {}
+        self.discovery_cards = {}
+        self.system_cards = {}
 
         self.setObjectName("DashboardPage")
 
         self.setup_ui()
-
-        self.connect_signals()
-
         self.refresh_dashboard()
 
-    # --------------------------------------------------------
-    # User Interface
-    # --------------------------------------------------------
+    # ========================================================
+    # USER INTERFACE
+    # ========================================================
 
     def setup_ui(self) -> None:
-        """Construct the dashboard interface."""
 
         main_layout = QVBoxLayout(self)
 
         main_layout.setContentsMargins(0, 0, 0, 0)
-
         main_layout.setSpacing(0)
 
         self.scroll_area = QScrollArea()
@@ -255,101 +237,119 @@ class DashboardPage(QWidget):
             QFrame.Shape.NoFrame
         )
 
-        content_widget = QWidget()
+        self.scroll_area.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
 
-        content_widget.setObjectName(
+        self.dashboard_content = QWidget()
+
+        self.dashboard_content.setObjectName(
             "DashboardContent"
         )
 
-        content_layout = QVBoxLayout(content_widget)
-
-        content_layout.setContentsMargins(
-            20, 20, 20, 20
+        self.dashboard_layout = QVBoxLayout(
+            self.dashboard_content
         )
 
-        content_layout.setSpacing(18)
+        self.dashboard_layout.setContentsMargins(
+            24, 24, 24, 24
+        )
 
-        content_layout.addLayout(
+        self.dashboard_layout.setSpacing(20)
+
+        self.dashboard_layout.addLayout(
             self.create_header()
         )
 
-        content_layout.addWidget(
-            self.create_inventory_overview()
+        self.dashboard_layout.addWidget(
+            self.create_inventory_section()
         )
 
-        content_layout.addWidget(
-            self.create_device_overview()
+        self.dashboard_layout.addWidget(
+            self.create_device_section()
         )
 
-        content_layout.addWidget(
-            self.create_stock_distribution()
+        self.dashboard_layout.addWidget(
+            self.create_discovery_section()
         )
 
-        content_layout.addWidget(
-            self.create_stock_alerts()
+        self.dashboard_layout.addWidget(
+            self.create_system_section()
         )
 
-        content_layout.addWidget(
-            self.create_category_statistics()
-        )
-
-        content_layout.addWidget(
-            self.create_reorder_recommendations()
-        )
-
-        content_layout.addWidget(
-            self.create_recent_transactions()
-        )
-
-        content_layout.addWidget(
+        self.dashboard_layout.addWidget(
             self.create_quick_actions()
         )
 
-        content_layout.addStretch()
+        self.dashboard_layout.addWidget(
+            self.create_stock_distribution_section()
+        )
 
-        self.scroll_area.setWidget(content_widget)
+        self.dashboard_layout.addWidget(
+            self.create_stock_alerts_section()
+        )
+
+        self.dashboard_layout.addWidget(
+            self.create_category_section()
+        )
+
+        self.dashboard_layout.addWidget(
+            self.create_device_type_section()
+        )
+
+        self.dashboard_layout.addWidget(
+            self.create_connection_type_section()
+        )
+
+        self.dashboard_layout.addWidget(
+            self.create_recent_discovery_section()
+        )
+
+        self.dashboard_layout.addWidget(
+            self.create_recent_devices_section()
+        )
+
+        self.dashboard_layout.addWidget(
+            self.create_recent_observations_section()
+        )
+
+        self.dashboard_layout.addWidget(
+            self.create_reorder_section()
+        )
+
+        self.dashboard_layout.addWidget(
+            self.create_recent_transactions_section()
+        )
+
+        self.dashboard_layout.addStretch()
+
+        self.scroll_area.setWidget(
+            self.dashboard_content
+        )
 
         main_layout.addWidget(self.scroll_area)
 
-    # --------------------------------------------------------
-    # Dashboard Header
-    # --------------------------------------------------------
+    # ========================================================
+    # PAGE HEADER
+    # ========================================================
 
-    def create_header(self) -> QVBoxLayout:
+    def create_header(self) -> QHBoxLayout:
 
-        layout = QVBoxLayout()
+        layout = QHBoxLayout()
 
-        header_row = QHBoxLayout()
+        information = QVBoxLayout()
 
         title = QLabel("Dashboard")
-
         title.setObjectName("PageTitle")
 
-        self.refresh_button = QPushButton(
-            "Refresh Dashboard"
-        )
-
-        self.refresh_button.setObjectName(
-            "SecondaryButton"
-        )
-
-        header_row.addWidget(title)
-
-        header_row.addStretch()
-
-        header_row.addWidget(self.refresh_button)
-
         description = QLabel(
-            "Monitor your electronic component inventory, "
-            "registered devices, sensor records, "
-            "and recent inventory activity."
+            "Overview of your electronics inventory, "
+            "registered hardware, discovery activity "
+            "and project resources."
         )
 
+        description.setObjectName("PageDescription")
         description.setWordWrap(True)
-
-        description.setObjectName(
-            "PageDescription"
-        )
 
         self.last_updated_label = QLabel(
             "Last updated: Not yet refreshed"
@@ -359,448 +359,502 @@ class DashboardPage(QWidget):
             "LastUpdatedLabel"
         )
 
-        layout.addLayout(header_row)
+        information.addWidget(title)
+        information.addWidget(description)
+        information.addWidget(self.last_updated_label)
 
-        layout.addWidget(description)
+        layout.addLayout(information, 1)
 
-        layout.addWidget(self.last_updated_label)
+        self.refresh_button = QPushButton(
+            "Refresh Dashboard"
+        )
+
+        self.refresh_button.setObjectName(
+            "SecondaryButton"
+        )
+
+        self.refresh_button.clicked.connect(
+            self.refresh_dashboard
+        )
+
+        layout.addWidget(
+            self.refresh_button,
+            alignment=Qt.AlignmentFlag.AlignTop,
+        )
 
         return layout
 
-    # --------------------------------------------------------
-    # Inventory Overview
-    # --------------------------------------------------------
+    # ========================================================
+    # CARD GRID UTILITIES
+    # ========================================================
 
-    def create_inventory_overview(self) -> DashboardSection:
+    @staticmethod
+    def create_card_grid(
+        definitions: list,
+        card_collection: dict,
+        columns: int = 4,
+    ) -> QGridLayout:
+
+        layout = QGridLayout()
+        layout.setSpacing(12)
+
+        for index, definition in enumerate(definitions):
+
+            key, title, description, status = definition
+
+            card = DashboardCard(
+                title=title,
+                description=description,
+                status=status,
+            )
+
+            card_collection[key] = card
+
+            layout.addWidget(
+                card,
+                index // columns,
+                index % columns,
+            )
+
+        for column in range(columns):
+
+            layout.setColumnStretch(column, 1)
+
+        return layout
+
+    # ========================================================
+    # INVENTORY SECTION
+    # ========================================================
+
+    def create_inventory_section(self) -> DashboardSection:
 
         section = DashboardSection(
             "Inventory Overview",
-            "Current inventory quantities, valuation, "
-            "and stock availability."
+            "Component quantities, availability and value.",
         )
 
-        grid = QGridLayout()
-
-        grid.setSpacing(12)
-
-        self.total_components_card = DashboardCard(
-            "Component Records",
-            description="Unique inventory records"
-        )
-
-        self.total_quantity_card = DashboardCard(
-            "Inventory Units",
-            description="Total recorded component quantities"
-        )
-
-        self.inventory_value_card = DashboardCard(
-            "Inventory Value",
-            "$0.00",
-            "Estimated value of current stock"
-        )
-
-        self.total_categories_card = DashboardCard(
-            "Categories",
-            description="Registered component categories"
-        )
-
-        self.low_stock_card = DashboardCard(
-            "Low Stock",
-            description="Available components below or at threshold"
-        )
-
-        self.out_of_stock_card = DashboardCard(
-            "Out of Stock",
-            description="Components with zero inventory"
-        )
-
-        self.reorder_cost_card = DashboardCard(
-            "Replenishment Cost",
-            "$0.00",
-            "Estimated cost to reach minimum stock"
-        )
-
-        self.availability_card = DashboardCard(
-            "Stock Availability",
-            "0.0%",
-            "Percentage of records with available stock"
-        )
-
-        cards = [
-            self.total_components_card,
-            self.total_quantity_card,
-            self.inventory_value_card,
-            self.total_categories_card,
-            self.low_stock_card,
-            self.out_of_stock_card,
-            self.reorder_cost_card,
-            self.availability_card,
+        definitions = [
+            (
+                "total_components",
+                "Total Components",
+                "Unique component records",
+                "normal",
+            ),
+            (
+                "total_quantity",
+                "Total Quantity",
+                "Individual components in stock",
+                "normal",
+            ),
+            (
+                "inventory_value",
+                "Inventory Value",
+                "Estimated total stock value",
+                "success",
+            ),
+            (
+                "total_categories",
+                "Categories",
+                "Component classifications",
+                "normal",
+            ),
+            (
+                "healthy_stock",
+                "Healthy Stock",
+                "Components with sufficient stock",
+                "success",
+            ),
+            (
+                "low_stock_available",
+                "Low Stock",
+                "Available but at or below minimum",
+                "warning",
+            ),
+            (
+                "out_of_stock",
+                "Out of Stock",
+                "Components requiring replenishment",
+                "danger",
+            ),
+            (
+                "availability_percentage",
+                "Availability",
+                "Component records with stock",
+                "normal",
+            ),
         ]
 
-        for index, card in enumerate(cards):
-
-            row = index // 4
-
-            column = index % 4
-
-            grid.addWidget(card, row, column)
-
-        for column in range(4):
-
-            grid.setColumnStretch(column, 1)
-
-        section.add_layout(grid)
+        section.add_layout(
+            self.create_card_grid(
+                definitions,
+                self.inventory_cards,
+            )
+        )
 
         return section
 
-    # --------------------------------------------------------
-    # Device and Sensor Overview
-    # --------------------------------------------------------
+    # ========================================================
+    # DEVICE SECTION
+    # ========================================================
 
-    def create_device_overview(self) -> DashboardSection:
+    def create_device_section(self) -> DashboardSection:
 
         section = DashboardSection(
-            "Devices and Sensors",
-            "Registered devices and stored sensor readings."
-        )
-
-        grid = QGridLayout()
-
-        grid.setSpacing(12)
-
-        self.known_devices_card = DashboardCard(
             "Registered Devices",
-            description="Devices stored in CircuitVault"
+            "Hardware inventory and last recorded presence.",
         )
 
-        self.online_devices_card = DashboardCard(
-            "Online Devices",
-            description="Devices marked online"
-        )
-
-        self.offline_devices_card = DashboardCard(
-            "Offline Devices",
-            description="Devices marked offline"
-        )
-
-        self.sensor_readings_card = DashboardCard(
-            "Sensor Readings",
-            description="Stored sensor measurement records"
-        )
-
-        cards = [
-            self.known_devices_card,
-            self.online_devices_card,
-            self.offline_devices_card,
-            self.sensor_readings_card,
+        definitions = [
+            (
+                "total_devices",
+                "Total Devices",
+                "Registered hardware",
+                "normal",
+            ),
+            (
+                "online_devices",
+                "Online",
+                "Last recorded as online",
+                "success",
+            ),
+            (
+                "offline_devices",
+                "Offline",
+                "Last recorded as offline",
+                "danger",
+            ),
+            (
+                "unknown_devices",
+                "Unknown",
+                "Presence not established",
+                "warning",
+            ),
+            (
+                "network_devices",
+                "Network Devices",
+                "Network-connected hardware",
+                "normal",
+            ),
+            (
+                "usb_devices",
+                "USB Devices",
+                "USB serial hardware",
+                "normal",
+            ),
+            (
+                "manual_devices",
+                "Manual Devices",
+                "Manually configured connections",
+                "normal",
+            ),
+            (
+                "discovered_devices",
+                "Discovered Devices",
+                "Previously observed registered hardware",
+                "normal",
+            ),
         ]
 
-        for column, card in enumerate(cards):
+        section.add_layout(
+            self.create_card_grid(
+                definitions,
+                self.device_cards,
+            )
+        )
 
-            grid.addWidget(card, 0, column)
+        information = QLabel(
+            "Device status is based on recorded observations. "
+            "An absent discovery result does not establish "
+            "that a device is offline."
+        )
 
-            grid.setColumnStretch(column, 1)
+        information.setObjectName("InformationLabel")
+        information.setWordWrap(True)
 
-        section.add_layout(grid)
+        section.add_widget(information)
 
         return section
 
-    # --------------------------------------------------------
-    # Stock Distribution
-    # --------------------------------------------------------
+    # ========================================================
+    # DISCOVERY SECTION
+    # ========================================================
 
-    def create_stock_distribution(self) -> DashboardSection:
-
-        section = DashboardSection(
-            "Stock Distribution",
-            "Distribution of component records by stock status."
-        )
-
-        self.healthy_stock_label = QLabel(
-            "Healthy Stock: 0"
-        )
-
-        self.healthy_stock_bar = self.create_progress_bar(
-            "healthy"
-        )
-
-        self.low_stock_label = QLabel(
-            "Low Stock: 0"
-        )
-
-        self.low_stock_bar = self.create_progress_bar(
-            "warning"
-        )
-
-        self.out_of_stock_label = QLabel(
-            "Out of Stock: 0"
-        )
-
-        self.out_of_stock_bar = self.create_progress_bar(
-            "danger"
-        )
-
-        section.add_widget(self.healthy_stock_label)
-
-        section.add_widget(self.healthy_stock_bar)
-
-        section.add_widget(self.low_stock_label)
-
-        section.add_widget(self.low_stock_bar)
-
-        section.add_widget(self.out_of_stock_label)
-
-        section.add_widget(self.out_of_stock_bar)
-
-        return section
-
-    @staticmethod
-    def create_progress_bar(status: str) -> QProgressBar:
-
-        progress_bar = QProgressBar()
-
-        progress_bar.setObjectName("StockProgressBar")
-
-        progress_bar.setProperty("stockStatus", status)
-
-        progress_bar.setRange(0, 100)
-
-        progress_bar.setValue(0)
-
-        progress_bar.setFormat("%p%")
-
-        progress_bar.setTextVisible(True)
-
-        progress_bar.setMinimumHeight(22)
-
-        return progress_bar
-
-    # --------------------------------------------------------
-    # Stock Alerts
-    # --------------------------------------------------------
-
-    def create_stock_alerts(self) -> DashboardSection:
+    def create_discovery_section(self) -> DashboardSection:
 
         section = DashboardSection(
-            "Inventory Alerts",
-            "Components that require inventory attention."
+            "Device Discovery",
+            "Network and USB discovery activity.",
         )
 
-        self.alert_summary_label = QLabel(
-            "No inventory alerts."
+        definitions = [
+            (
+                "total_sessions",
+                "Discovery Sessions",
+                "All recorded discovery operations",
+                "normal",
+            ),
+            (
+                "completed_sessions",
+                "Completed Sessions",
+                "Successfully completed operations",
+                "success",
+            ),
+            (
+                "failed_sessions",
+                "Failed Sessions",
+                "Operations reporting errors",
+                "danger",
+            ),
+            (
+                "cancelled_sessions",
+                "Cancelled Sessions",
+                "Operations stopped by the user",
+                "warning",
+            ),
+            (
+                "total_discovery_records",
+                "Observations",
+                "Recorded discovery observations",
+                "normal",
+            ),
+            (
+                "registered_discovery_records",
+                "Registered Observations",
+                "Observations linked to inventory devices",
+                "success",
+            ),
+            (
+                "unregistered_records",
+                "Unregistered Observations",
+                "Observations without registration",
+                "warning",
+            ),
+            (
+                "running_sessions",
+                "Running Sessions",
+                "Sessions recorded as running",
+                "normal",
+            ),
+        ]
+
+        section.add_layout(
+            self.create_card_grid(
+                definitions,
+                self.discovery_cards,
+            )
         )
 
-        self.alert_summary_label.setObjectName(
+        self.last_discovery_label = QLabel(
+            "Last successful discovery: Not recorded"
+        )
+
+        self.last_discovery_label.setObjectName(
             "InformationLabel"
         )
 
-        section.add_widget(self.alert_summary_label)
-
-        self.alerts_table = self.create_table([
-            "Component",
-            "Part Number",
-            "Quantity",
-            "Minimum",
-            "Shortage",
-            "Status",
-        ])
-
-        self.alerts_table.setMinimumHeight(260)
-
-        section.add_widget(self.alerts_table)
-
-        self.alert_count_label = QLabel()
-
-        section.add_widget(self.alert_count_label)
-
-        self.view_inventory_button = QPushButton(
-            "View Component Inventory"
-        )
-
-        section.add_widget(self.view_inventory_button)
-
-        return section
-
-    # --------------------------------------------------------
-    # Category Statistics
-    # --------------------------------------------------------
-
-    def create_category_statistics(self) -> DashboardSection:
-
-        section = DashboardSection(
-            "Inventory by Category",
-            "Component quantities and estimated inventory "
-            "values grouped by category."
-        )
-
-        self.category_table = self.create_table([
-            "Category",
-            "Records",
-            "Total Units",
-            "Low-Stock Alerts",
-            "Out of Stock",
-            "Inventory Value",
-        ])
-
-        self.category_table.setMinimumHeight(260)
-
-        section.add_widget(self.category_table)
-
-        self.category_summary_label = QLabel()
-
-        section.add_widget(self.category_summary_label)
-
-        return section
-
-    # --------------------------------------------------------
-    # Reorder Recommendations
-    # --------------------------------------------------------
-
-    def create_reorder_recommendations(
-        self
-    ) -> DashboardSection:
-
-        section = DashboardSection(
-            "Reorder Recommendations",
-            "Suggested replenishment quantities based on "
-            "configured minimum stock thresholds."
-        )
-
-        self.reorder_table = self.create_table([
-            "Component",
-            "Supplier",
-            "Current",
-            "Minimum",
-            "Reorder Quantity",
-            "Estimated Cost",
-        ])
-
-        self.reorder_table.setMinimumHeight(260)
-
-        section.add_widget(self.reorder_table)
-
-        self.reorder_summary_label = QLabel(
-            "Estimated replenishment cost: $0.00"
-        )
-
-        self.reorder_summary_label.setObjectName(
-            "InventoryValue"
-        )
-
-        section.add_widget(self.reorder_summary_label)
-
-        return section
-
-    # --------------------------------------------------------
-    # Recent Stock Transactions
-    # --------------------------------------------------------
-
-    def create_recent_transactions(
-        self
-    ) -> DashboardSection:
-
-        section = DashboardSection(
-            "Recent Stock Transactions",
-            "The latest recorded inventory changes."
-        )
-
-        self.transactions_table = self.create_table([
-            "Timestamp (UTC)",
-            "Component",
-            "Transaction",
-            "Previous",
-            "Change",
-            "New Quantity",
-            "Reason",
-        ])
-
-        self.transactions_table.setMinimumHeight(300)
-
-        section.add_widget(self.transactions_table)
-
-        self.transaction_summary_label = QLabel()
+        self.last_discovery_label.setWordWrap(True)
 
         section.add_widget(
-            self.transaction_summary_label
+            self.last_discovery_label
+        )
+
+        self.latest_session_label = QLabel(
+            "Latest session: Not available"
+        )
+
+        self.latest_session_label.setObjectName(
+            "InformationLabel"
+        )
+
+        self.latest_session_label.setWordWrap(True)
+
+        section.add_widget(
+            self.latest_session_label
+        )
+
+        information = QLabel(
+            "Discovery observations may include multiple "
+            "advertised services from the same physical device."
+        )
+
+        information.setObjectName("InformationLabel")
+        information.setWordWrap(True)
+
+        section.add_widget(information)
+
+        return section
+
+    # ========================================================
+    # SYSTEM SECTION
+    # ========================================================
+
+    def create_system_section(self) -> DashboardSection:
+
+        section = DashboardSection(
+            "Projects and Sensor Data",
+            "Stored project and sensor information.",
+        )
+
+        definitions = [
+            (
+                "total_projects",
+                "Projects",
+                "Registered projects",
+                "normal",
+            ),
+            (
+                "sensor_readings",
+                "Sensor Readings",
+                "Stored sensor measurements",
+                "normal",
+            ),
+            (
+                "schema_version",
+                "Database Schema",
+                "Current database schema version",
+                "normal",
+            ),
+            (
+                "stock_transactions",
+                "Stock Transactions",
+                "Recorded inventory movements",
+                "normal",
+            ),
+        ]
+
+        section.add_layout(
+            self.create_card_grid(
+                definitions,
+                self.system_cards,
+            )
         )
 
         return section
 
-    # --------------------------------------------------------
-    # Quick Actions
-    # --------------------------------------------------------
+    # ========================================================
+    # QUICK ACTIONS
+    # ========================================================
 
     def create_quick_actions(self) -> DashboardSection:
 
         section = DashboardSection(
             "Quick Actions",
-            "Navigate to frequently used application sections."
+            "Navigate directly to CircuitVault workspaces.",
         )
 
         layout = QGridLayout()
+        layout.setSpacing(12)
 
-        layout.setSpacing(10)
+        actions = [
+            ("Manage Components", "components"),
+            ("Manage Devices", "devices"),
+            ("View Sensor Readings", "sensors"),
+            ("Manage Projects", "projects"),
+        ]
 
-        self.components_button = QPushButton(
-            "Component Inventory"
-        )
+        for index, (title, page_name) in enumerate(actions):
 
-        self.devices_button = QPushButton(
-            "Registered Devices"
-        )
+            button = QPushButton(title)
 
-        self.sensors_button = QPushButton(
-            "Sensor Readings"
-        )
+            button.setObjectName("SecondaryButton")
+            button.setMinimumHeight(42)
 
-        self.projects_button = QPushButton(
-            "Projects"
-        )
+            button.clicked.connect(
+                lambda checked=False, page=page_name:
+                self.navigation_requested.emit(page)
+            )
 
-        self.components_button.setObjectName(
-            "PrimaryButton"
-        )
-
-        layout.addWidget(
-            self.components_button, 0, 0
-        )
-
-        layout.addWidget(
-            self.devices_button, 0, 1
-        )
-
-        layout.addWidget(
-            self.sensors_button, 1, 0
-        )
-
-        layout.addWidget(
-            self.projects_button, 1, 1
-        )
-
-        layout.setColumnStretch(0, 1)
-
-        layout.setColumnStretch(1, 1)
+            layout.addWidget(
+                button,
+                index // 2,
+                index % 2,
+            )
 
         section.add_layout(layout)
 
         return section
 
-    # --------------------------------------------------------
-    # Generic Table
-    # --------------------------------------------------------
+    # ========================================================
+    # STOCK DISTRIBUTION
+    # ========================================================
+
+    def create_stock_distribution_section(
+        self,
+    ) -> DashboardSection:
+
+        section = DashboardSection(
+            "Stock Distribution",
+            "Availability across registered components.",
+        )
+
+        self.healthy_stock_bar = self.create_stock_bar(
+            section,
+            "Healthy Stock",
+            "healthy",
+        )
+
+        self.low_stock_bar = self.create_stock_bar(
+            section,
+            "Low Stock",
+            "warning",
+        )
+
+        self.out_of_stock_bar = self.create_stock_bar(
+            section,
+            "Out of Stock",
+            "danger",
+        )
+
+        return section
 
     @staticmethod
-    def create_table(headers: list[str]) -> QTableWidget:
+    def create_stock_bar(
+        section: DashboardSection,
+        title: str,
+        status: str,
+    ) -> QProgressBar:
+
+        layout = QVBoxLayout()
+        layout.setSpacing(6)
+
+        label = QLabel(title)
+
+        progress_bar = QProgressBar()
+
+        progress_bar.setObjectName("StockProgressBar")
+
+        progress_bar.setProperty(
+            "stockStatus",
+            status,
+        )
+
+        progress_bar.setRange(0, 100)
+        progress_bar.setValue(0)
+        progress_bar.setTextVisible(True)
+
+        layout.addWidget(label)
+        layout.addWidget(progress_bar)
+
+        section.add_layout(layout)
+
+        return progress_bar
+
+    # ========================================================
+    # TABLE UTILITIES
+    # ========================================================
+
+    @staticmethod
+    def create_table(
+        headers: list[str],
+        minimum_height: int = 200,
+    ) -> QTableWidget:
 
         table = QTableWidget()
 
-        table.setObjectName("DashboardTable")
-
         table.setColumnCount(len(headers))
-
         table.setHorizontalHeaderLabels(headers)
 
-        table.setAlternatingRowColors(True)
+        table.setMinimumHeight(minimum_height)
 
         table.setEditTriggers(
             QAbstractItemView.EditTrigger.NoEditTriggers
@@ -814,535 +868,1032 @@ class DashboardPage(QWidget):
             QAbstractItemView.SelectionMode.SingleSelection
         )
 
+        table.setAlternatingRowColors(True)
+        table.setShowGrid(False)
         table.setSortingEnabled(False)
 
         table.verticalHeader().setVisible(False)
 
-        table.verticalHeader().setDefaultSectionSize(34)
+        header = table.horizontalHeader()
 
-        table.horizontalHeader().setSectionResizeMode(
+        header.setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents
         )
 
-        table.horizontalHeader().setStretchLastSection(
-            True
-        )
+        if headers:
+
+            header.setSectionResizeMode(
+                0,
+                QHeaderView.ResizeMode.Stretch,
+            )
+
+        header.setStretchLastSection(True)
 
         return table
 
-    # --------------------------------------------------------
-    # Signal Connections
-    # --------------------------------------------------------
+    @staticmethod
+    def populate_table(
+        table: QTableWidget,
+        rows: list,
+    ) -> None:
 
-    def connect_signals(self) -> None:
-
-        self.refresh_button.clicked.connect(
-            self.refresh_dashboard
-        )
-
-        self.components_button.clicked.connect(
-            lambda: self.navigation_requested.emit(
-                "components"
-            )
-        )
-
-        self.view_inventory_button.clicked.connect(
-            lambda: self.navigation_requested.emit(
-                "components"
-            )
-        )
-
-        self.devices_button.clicked.connect(
-            lambda: self.navigation_requested.emit(
-                "devices"
-            )
-        )
-
-        self.sensors_button.clicked.connect(
-            lambda: self.navigation_requested.emit(
-                "sensors"
-            )
-        )
-
-        self.projects_button.clicked.connect(
-            lambda: self.navigation_requested.emit(
-                "projects"
-            )
-        )
-
-    # --------------------------------------------------------
-    # Refresh Dashboard
-    # --------------------------------------------------------
-
-    def refresh_dashboard(self, *_args) -> None:
-        """Refresh all dashboard sections."""
-
-        self.refresh_button.setEnabled(False)
+        table.setUpdatesEnabled(False)
+        table.blockSignals(True)
 
         try:
 
-            dashboard_data = (
-                self.inventory_service.get_dashboard_data()
-            )
+            table.clearContents()
+            table.setRowCount(len(rows))
 
-            device_statistics = (
-                self.database.get_dashboard_statistics()
-            )
+            for row_index, row_values in enumerate(rows):
 
-            summary = dashboard_data["summary"]
+                for column_index, value in enumerate(
+                    row_values
+                ):
 
-            recommendations = (
-                dashboard_data["reorder_recommendations"]
-            )
+                    if column_index >= table.columnCount():
+                        break
 
-            total_reorder_cost = sum(
-                (
-                    Decimal(str(item["estimated_cost"]))
-                    for item in recommendations
-                ),
-                Decimal("0.00")
-            )
+                    item = QTableWidgetItem(
+                        str(value)
+                        if value is not None
+                        else "—"
+                    )
 
-            self.update_inventory_overview(
-                summary,
-                total_reorder_cost
-            )
-
-            self.update_device_overview(
-                device_statistics
-            )
-
-            self.update_stock_distribution(
-                summary
-            )
-
-            self.update_stock_alerts(
-                dashboard_data["low_stock_components"],
-                dashboard_data["out_of_stock_components"]
-            )
-
-            self.update_category_statistics(
-                dashboard_data["category_statistics"]
-            )
-
-            self.update_reorder_recommendations(
-                recommendations,
-                total_reorder_cost
-            )
-
-            self.update_recent_transactions(
-                dashboard_data["recent_transactions"]
-            )
-
-            self.last_updated_label.setText(
-                "Last updated: "
-                + datetime.now().strftime(
-                    "%Y-%m-%d %H:%M:%S"
-                )
-            )
-
-            LOGGER.info(
-                "Dashboard refreshed successfully."
-            )
-
-        except Exception as error:
-
-            LOGGER.exception(
-                "Unable to refresh dashboard."
-            )
-
-            self.last_updated_label.setText(
-                "Dashboard refresh failed. "
-                "Some displayed information may be outdated."
-            )
-
-            QMessageBox.warning(
-                self,
-                "Dashboard Error",
-                str(error)
-            )
+                    table.setItem(
+                        row_index,
+                        column_index,
+                        item,
+                    )
 
         finally:
 
-            self.refresh_button.setEnabled(True)
+            table.blockSignals(False)
+            table.setUpdatesEnabled(True)
 
-    # --------------------------------------------------------
-    # Inventory Overview Update
-    # --------------------------------------------------------
+    @staticmethod
+    def normalize_record(record) -> dict:
 
-    def update_inventory_overview(
+        if isinstance(record, dict):
+
+            return record
+
+        if hasattr(record, "to_dict"):
+
+            return record.to_dict()
+
+        return dict(record)
+
+    @staticmethod
+    def format_currency(value) -> str:
+
+        try:
+
+            return f"${value:,.2f}"
+
+        except (TypeError, ValueError):
+
+            return "$0.00"
+
+    @staticmethod
+    def format_percentage(value) -> str:
+
+        try:
+
+            return f"{float(value):.1f}%"
+
+        except (TypeError, ValueError):
+
+            return "0.0%"
+
+    @staticmethod
+    def format_address(record: dict) -> str:
+
+        if record.get("connection_type") == "USB":
+
+            return (
+                record.get("serial_port")
+                or "USB device"
+            )
+
+        address = (
+            record.get("ip_address")
+            or record.get("hostname")
+        )
+
+        if not address:
+
+            return "Not available"
+
+        port = record.get("port")
+
+        if port:
+
+            if ":" in address:
+
+                return f"[{address}]:{port}"
+
+            return f"{address}:{port}"
+
+        return address
+
+    # ========================================================
+    # STOCK ALERTS SECTION
+    # ========================================================
+
+    def create_stock_alerts_section(
+        self,
+    ) -> DashboardSection:
+
+        section = DashboardSection(
+            "Stock Alerts",
+            "Components requiring inventory attention.",
+        )
+
+        self.stock_alerts_table = self.create_table([
+            "Component",
+            "Category",
+            "Quantity",
+            "Minimum",
+            "Supplier",
+            "Status",
+        ])
+
+        section.add_widget(self.stock_alerts_table)
+
+        self.stock_alerts_label = QLabel(
+            "No stock alerts available."
+        )
+
+        self.stock_alerts_label.setObjectName(
+            "InformationLabel"
+        )
+
+        section.add_widget(self.stock_alerts_label)
+
+        return section
+
+    # ========================================================
+    # CATEGORY SECTION
+    # ========================================================
+
+    def create_category_section(
+        self,
+    ) -> DashboardSection:
+
+        section = DashboardSection(
+            "Inventory by Category",
+            "Component distribution and inventory value.",
+        )
+
+        self.category_table = self.create_table([
+            "Category",
+            "Components",
+            "Quantity",
+            "Low Stock",
+            "Out of Stock",
+            "Inventory Value",
+        ])
+
+        section.add_widget(self.category_table)
+
+        return section
+
+    # ========================================================
+    # DEVICE TYPE SECTION
+    # ========================================================
+
+    def create_device_type_section(
+        self,
+    ) -> DashboardSection:
+
+        section = DashboardSection(
+            "Hardware by Device Type",
+            "Registered hardware classifications.",
+        )
+
+        self.device_type_table = self.create_table([
+            "Device Type",
+            "Total Devices",
+            "Online",
+            "Offline",
+            "Unknown",
+        ])
+
+        section.add_widget(self.device_type_table)
+
+        return section
+
+    # ========================================================
+    # CONNECTION TYPE SECTION
+    # ========================================================
+
+    def create_connection_type_section(
+        self,
+    ) -> DashboardSection:
+
+        section = DashboardSection(
+            "Connection and Discovery Methods",
+            "Registered hardware connection distribution.",
+        )
+
+        layout = QHBoxLayout()
+        layout.setSpacing(14)
+
+        connection_layout = QVBoxLayout()
+
+        connection_title = QLabel("Connection Types")
+
+        connection_title.setObjectName(
+            "SectionTitle"
+        )
+
+        self.connection_type_table = self.create_table(
+            [
+                "Connection Type",
+                "Devices",
+            ],
+            minimum_height=150,
+        )
+
+        connection_layout.addWidget(connection_title)
+
+        connection_layout.addWidget(
+            self.connection_type_table
+        )
+
+        method_layout = QVBoxLayout()
+
+        method_title = QLabel("Discovery Methods")
+
+        method_title.setObjectName(
+            "SectionTitle"
+        )
+
+        self.discovery_method_table = self.create_table(
+            [
+                "Discovery Method",
+                "Devices",
+            ],
+            minimum_height=150,
+        )
+
+        method_layout.addWidget(method_title)
+
+        method_layout.addWidget(
+            self.discovery_method_table
+        )
+
+        layout.addLayout(connection_layout, 1)
+        layout.addLayout(method_layout, 1)
+
+        section.add_layout(layout)
+
+        return section
+
+    # ========================================================
+    # RECENT DISCOVERY SESSIONS
+    # ========================================================
+
+    def create_recent_discovery_section(
+        self,
+    ) -> DashboardSection:
+
+        section = DashboardSection(
+            "Recent Discovery Sessions",
+            "Latest network and USB discovery operations.",
+        )
+
+        self.discovery_sessions_table = self.create_table([
+            "Session ID",
+            "Type",
+            "Interface",
+            "Status",
+            "Observations",
+            "Started At (UTC)",
+            "Completed At (UTC)",
+        ])
+
+        section.add_widget(
+            self.discovery_sessions_table
+        )
+
+        self.discovery_sessions_label = QLabel(
+            "No discovery sessions recorded."
+        )
+
+        self.discovery_sessions_label.setObjectName(
+            "InformationLabel"
+        )
+
+        section.add_widget(
+            self.discovery_sessions_label
+        )
+
+        return section
+
+    # ========================================================
+    # RECENTLY DISCOVERED DEVICES
+    # ========================================================
+
+    def create_recent_devices_section(
+        self,
+    ) -> DashboardSection:
+
+        section = DashboardSection(
+            "Recently Discovered Devices",
+            "Registered hardware with recent discovery activity.",
+        )
+
+        self.recent_devices_table = self.create_table([
+            "Device Name",
+            "Device Type",
+            "Manufacturer",
+            "Connection",
+            "Address",
+            "Status",
+            "Last Discovered (UTC)",
+        ])
+
+        section.add_widget(
+            self.recent_devices_table
+        )
+
+        return section
+
+    # ========================================================
+    # RECENT DISCOVERY OBSERVATIONS
+    # ========================================================
+
+    def create_recent_observations_section(
+        self,
+    ) -> DashboardSection:
+
+        section = DashboardSection(
+            "Recent Discovery Observations",
+            "Latest observations, including unregistered hardware.",
+        )
+
+        self.recent_observations_table = self.create_table([
+            "Device Name",
+            "Device Type",
+            "Connection",
+            "Address",
+            "Method",
+            "Confidence",
+            "Registered",
+            "Discovered At (UTC)",
+        ])
+
+        section.add_widget(
+            self.recent_observations_table
+        )
+
+        information = QLabel(
+            "Classification confidence is heuristic and "
+            "does not guarantee hardware identity."
+        )
+
+        information.setObjectName("InformationLabel")
+        information.setWordWrap(True)
+
+        section.add_widget(information)
+
+        return section
+
+    # ========================================================
+    # REORDER SECTION
+    # ========================================================
+
+    def create_reorder_section(
+        self,
+    ) -> DashboardSection:
+
+        section = DashboardSection(
+            "Reorder Recommendations",
+            "Suggested replenishment based on minimum quantities.",
+        )
+
+        self.reorder_table = self.create_table([
+            "Component",
+            "Part Number",
+            "Supplier",
+            "Current Stock",
+            "Minimum Stock",
+            "Reorder Quantity",
+            "Estimated Cost",
+        ])
+
+        section.add_widget(self.reorder_table)
+
+        self.reorder_total_label = QLabel(
+            "Estimated reorder cost: $0.00"
+        )
+
+        self.reorder_total_label.setObjectName(
+            "InformationLabel"
+        )
+
+        section.add_widget(
+            self.reorder_total_label
+        )
+
+        return section
+
+    # ========================================================
+    # RECENT TRANSACTIONS SECTION
+    # ========================================================
+
+    def create_recent_transactions_section(
+        self,
+    ) -> DashboardSection:
+
+        section = DashboardSection(
+            "Recent Stock Transactions",
+            "Latest inventory adjustments and movements.",
+        )
+
+        self.transactions_table = self.create_table([
+            "Component",
+            "Transaction",
+            "Change",
+            "Previous Quantity",
+            "New Quantity",
+            "Reason",
+            "Timestamp (UTC)",
+        ])
+
+        section.add_widget(
+            self.transactions_table
+        )
+
+        return section
+
+    # ========================================================
+    # INVENTORY CARD UPDATES
+    # ========================================================
+
+    def update_inventory_cards(
         self,
         summary: dict,
-        total_reorder_cost: Decimal
     ) -> None:
 
-        total_components = summary["total_components"]
+        for key, card in self.inventory_cards.items():
 
-        low_stock = summary["low_stock_available"]
+            value = summary.get(key, 0)
 
-        out_of_stock = summary["out_of_stock"]
+            if key == "inventory_value":
 
-        self.total_components_card.set_value(
-            f"{total_components:,}"
+                value = self.format_currency(value)
+
+            elif key == "availability_percentage":
+
+                value = self.format_percentage(value)
+
+            card.set_value(value)
+
+    # ========================================================
+    # DEVICE CARD UPDATES
+    # ========================================================
+
+    def update_device_cards(
+        self,
+        statistics: dict,
+    ) -> None:
+
+        for key, card in self.device_cards.items():
+
+            card.set_value(
+                statistics.get(key, 0)
+            )
+
+    # ========================================================
+    # DISCOVERY CARD UPDATES
+    # ========================================================
+
+    def update_discovery_cards(
+        self,
+        statistics: dict,
+        latest_session: Optional[dict] = None,
+    ) -> None:
+
+        statistics = dict(statistics)
+
+        total_records = statistics.get(
+            "total_discovery_records",
+            0,
         )
 
-        self.total_quantity_card.set_value(
-            f"{summary['total_quantity']:,}"
+        registered_records = statistics.get(
+            "registered_discovery_records",
+            0,
         )
 
-        self.inventory_value_card.set_value(
-            f"${summary['inventory_value']:,.2f}"
+        statistics["unregistered_records"] = max(
+            0,
+            total_records - registered_records,
         )
 
-        self.total_categories_card.set_value(
-            f"{summary['total_categories']:,}"
+        for key, card in self.discovery_cards.items():
+
+            card.set_value(
+                statistics.get(key, 0)
+            )
+
+        last_discovery = statistics.get(
+            "last_discovery_time"
         )
 
-        self.low_stock_card.set_value(
-            f"{low_stock:,}"
+        self.last_discovery_label.setText(
+            "Last successful discovery: "
+            + (
+                f"{last_discovery} UTC"
+                if last_discovery
+                else "Not recorded"
+            )
         )
 
-        self.low_stock_card.set_status(
-            "warning" if low_stock > 0 else "normal"
-        )
+        if latest_session:
 
-        self.out_of_stock_card.set_value(
-            f"{out_of_stock:,}"
-        )
+            latest_session = self.normalize_record(
+                latest_session
+            )
 
-        self.out_of_stock_card.set_status(
-            "danger" if out_of_stock > 0 else "normal"
-        )
-
-        self.reorder_cost_card.set_value(
-            f"${total_reorder_cost:,.2f}"
-        )
-
-        availability = summary[
-            "availability_percentage"
-        ]
-
-        if total_components == 0:
-
-            self.availability_card.set_value("N/A")
-
-            self.availability_card.set_status("normal")
+            self.latest_session_label.setText(
+                f"Latest session: "
+                f"#{latest_session.get('id', '—')} | "
+                f"{latest_session.get('discovery_type', 'Unknown')} | "
+                f"{latest_session.get('status', 'Unknown')} | "
+                f"{latest_session.get('devices_found', 0)} observations"
+            )
 
         else:
 
-            self.availability_card.set_value(
-                f"{availability:.1f}%"
+            self.latest_session_label.setText(
+                "Latest session: Not available"
             )
 
-            self.availability_card.set_status(
-                "success"
-                if availability == 100
-                else "warning"
-            )
+    # ========================================================
+    # SYSTEM CARD UPDATES
+    # ========================================================
 
-    # --------------------------------------------------------
-    # Device Overview Update
-    # --------------------------------------------------------
-
-    def update_device_overview(
+    def update_system_cards(
         self,
-        statistics: dict
+        statistics: dict,
     ) -> None:
 
-        known_devices = int(
-            statistics.get("known_devices", 0)
-        )
+        values = {
+            "total_projects": statistics.get(
+                "total_projects",
+                0,
+            ),
+            "sensor_readings": statistics.get(
+                "sensor_readings",
+                0,
+            ),
+            "schema_version":
+                self.database.get_schema_version(),
+            "stock_transactions":
+                self.database.get_stock_transaction_count(),
+        }
 
-        online_devices = int(
-            statistics.get("online_devices", 0)
-        )
+        for key, card in self.system_cards.items():
 
-        offline_devices = max(
-            0,
-            known_devices - online_devices
-        )
+            card.set_value(
+                values.get(key, 0)
+            )
 
-        sensor_readings = int(
-            statistics.get("sensor_readings", 0)
-        )
-
-        self.known_devices_card.set_value(
-            f"{known_devices:,}"
-        )
-
-        self.online_devices_card.set_value(
-            f"{online_devices:,}"
-        )
-
-        self.online_devices_card.set_status(
-            "success"
-            if online_devices > 0
-            else "normal"
-        )
-
-        self.offline_devices_card.set_value(
-            f"{offline_devices:,}"
-        )
-
-        self.sensor_readings_card.set_value(
-            f"{sensor_readings:,}"
-        )
-
-    # --------------------------------------------------------
-    # Stock Distribution Update
-    # --------------------------------------------------------
+    # ========================================================
+    # STOCK DISTRIBUTION UPDATES
+    # ========================================================
 
     def update_stock_distribution(
         self,
-        summary: dict
+        summary: dict,
     ) -> None:
 
-        total = summary["total_components"]
-
-        healthy = summary["healthy_stock"]
-
-        low_stock = summary["low_stock_available"]
-
-        out_of_stock = summary["out_of_stock"]
-
-        self.update_stock_progress(
-            self.healthy_stock_label,
-            self.healthy_stock_bar,
-            "Healthy Stock",
-            healthy,
-            total
+        total = summary.get(
+            "total_components",
+            0,
         )
 
-        self.update_stock_progress(
-            self.low_stock_label,
-            self.low_stock_bar,
-            "Low Stock",
-            low_stock,
-            total
+        healthy = summary.get(
+            "healthy_stock",
+            0,
         )
 
-        self.update_stock_progress(
-            self.out_of_stock_label,
-            self.out_of_stock_bar,
-            "Out of Stock",
-            out_of_stock,
-            total
+        low_stock = summary.get(
+            "low_stock_available",
+            0,
         )
 
-    @staticmethod
-    def update_stock_progress(
-        label: QLabel,
-        progress_bar: QProgressBar,
-        title: str,
-        count: int,
-        total: int
-    ) -> None:
-
-        percentage = (
-            count / total * 100
-            if total > 0
-            else 0.0
+        out_of_stock = summary.get(
+            "out_of_stock",
+            0,
         )
 
-        label.setText(
-            f"{title}: {count:,} of {total:,} records"
-        )
+        distributions = [
+            (
+                self.healthy_stock_bar,
+                healthy,
+            ),
+            (
+                self.low_stock_bar,
+                low_stock,
+            ),
+            (
+                self.out_of_stock_bar,
+                out_of_stock,
+            ),
+        ]
 
-        progress_bar.setValue(
-            round(percentage)
-        )
+        for progress_bar, count in distributions:
 
-        progress_bar.setFormat(
-            f"{percentage:.1f}%"
-        )
+            percentage = (
+                count / total * 100
+                if total > 0
+                else 0.0
+            )
 
-    # --------------------------------------------------------
-    # Stock Alerts Update
-    # --------------------------------------------------------
+            progress_bar.setValue(
+                max(0, min(100, round(percentage)))
+            )
+
+            progress_bar.setFormat(
+                f"{count} components "
+                f"({percentage:.1f}%)"
+            )
+
+    # ========================================================
+    # STOCK ALERT UPDATES
+    # ========================================================
 
     def update_stock_alerts(
         self,
-        low_stock_components: list[dict],
-        out_of_stock_components: list[dict]
+        inventory_data: dict,
     ) -> None:
 
-        # Combine alert lists without duplicating components
-        # that are both out of stock and below their threshold.
+        low_stock = inventory_data.get(
+            "low_stock_components",
+            [],
+        )
+
+        out_of_stock = inventory_data.get(
+            "out_of_stock_components",
+            [],
+        )
 
         alerts = {}
 
-        for component in (
-            low_stock_components
-            + out_of_stock_components
-        ):
+        for component in low_stock:
 
-            alerts[component["id"]] = component
-
-        components = sorted(
-            alerts.values(),
-            key=lambda component: (
-                component["quantity"] != 0,
-                -max(
-                    0,
-                    component["minimum_quantity"]
-                    - component["quantity"]
-                ),
-                component["name"].casefold()
+            component = self.normalize_record(
+                component
             )
-        )
 
-        displayed = components[:self.MAX_ALERT_ROWS]
+            alerts[component["id"]] = (
+                component,
+                "Low Stock",
+            )
+
+        # Out-of-stock status takes precedence.
+
+        for component in out_of_stock:
+
+            component = self.normalize_record(
+                component
+            )
+
+            alerts[component["id"]] = (
+                component,
+                "Out of Stock",
+            )
+
+        sorted_alerts = sorted(
+            alerts.values(),
+            key=lambda item: (
+                item[1] != "Out of Stock",
+                item[0].get("quantity", 0),
+                item[0].get("name", "").casefold(),
+            ),
+        )
 
         rows = []
 
-        for component in displayed:
+        for component, status in sorted_alerts[:20]:
 
-            quantity = component["quantity"]
-
-            minimum = component["minimum_quantity"]
-
-            shortage = max(0, minimum - quantity)
-
-            status = (
-                "Out of Stock"
-                if quantity == 0
-                else "Low Stock"
-            )
-
-            rows.append([
-                component["name"],
-                component["part_number"],
-                f"{quantity:,}",
-                f"{minimum:,}",
-                f"{shortage:,}",
+            rows.append((
+                component.get("name", "Unknown"),
+                component.get("category", "Unknown"),
+                component.get("quantity", 0),
+                component.get("minimum_quantity", 0),
+                component.get("supplier") or "—",
                 status,
-            ])
+            ))
 
         self.populate_table(
-            self.alerts_table,
+            self.stock_alerts_table,
             rows,
-            status_column=5,
-            numeric_columns=(2, 3, 4)
         )
 
-        total_alerts = len(components)
+        if alerts:
 
-        if total_alerts == 0:
-
-            self.alert_summary_label.setText(
-                "No inventory alerts. "
-                "All component records are within "
-                "their configured stock requirements."
+            self.stock_alerts_label.setText(
+                f"Showing {len(rows)} of "
+                f"{len(alerts)} stock alerts."
             )
 
         else:
 
-            self.alert_summary_label.setText(
-                f"{total_alerts:,} component records "
-                "require inventory attention."
+            self.stock_alerts_label.setText(
+                "No components currently require "
+                "stock replenishment."
             )
 
-        self.alert_count_label.setText(
-            f"Showing {len(displayed):,} "
-            f"of {total_alerts:,} alerts"
-        )
-
-    # --------------------------------------------------------
-    # Category Statistics Update
-    # --------------------------------------------------------
+    # ========================================================
+    # CATEGORY STATISTICS UPDATES
+    # ========================================================
 
     def update_category_statistics(
         self,
-        statistics: list[dict]
+        categories: list,
     ) -> None:
-
-        statistics = sorted(
-            statistics,
-            key=lambda item: (
-                -Decimal(str(item["inventory_value"])),
-                item["category"].casefold()
-            )
-        )
 
         rows = []
 
-        for item in statistics:
+        for category in categories:
 
-            rows.append([
-                item["category"],
-                f"{item['component_count']:,}",
-                f"{item['total_quantity']:,}",
-                f"{item['low_stock_count']:,}",
-                f"{item['out_of_stock_count']:,}",
-                f"${item['inventory_value']:,.2f}",
-            ])
+            category = self.normalize_record(category)
+
+            rows.append((
+                category.get("category", "Unknown"),
+                category.get("component_count", 0),
+                category.get("total_quantity", 0),
+                category.get("low_stock_count", 0),
+                category.get("out_of_stock_count", 0),
+                self.format_currency(
+                    category.get("inventory_value", 0)
+                ),
+            ))
 
         self.populate_table(
             self.category_table,
             rows,
-            numeric_columns=(1, 2, 3, 4, 5)
         )
 
-        self.category_summary_label.setText(
-            f"{len(statistics):,} inventory categories. "
-            "Low-stock alerts may include out-of-stock "
-            "components with enabled thresholds."
-        )
+    # ========================================================
+    # DEVICE TYPE STATISTICS UPDATES
+    # ========================================================
 
-    # --------------------------------------------------------
-    # Reorder Recommendations Update
-    # --------------------------------------------------------
-
-    def update_reorder_recommendations(
+    def update_device_type_statistics(
         self,
-        recommendations: list[dict],
-        total_cost: Decimal
+        device_types: list,
     ) -> None:
-
-        displayed = recommendations[
-            :self.MAX_REORDER_ROWS
-        ]
 
         rows = []
 
-        for item in displayed:
+        for device_type in device_types:
 
-            rows.append([
-                item["name"],
-                item["supplier"] or "Not specified",
-                f"{item['current_quantity']:,}",
-                f"{item['minimum_quantity']:,}",
-                f"{item['recommended_quantity']:,}",
-                f"${item['estimated_cost']:,.2f}",
-            ])
+            device_type = self.normalize_record(
+                device_type
+            )
+
+            rows.append((
+                device_type.get("device_type", "Unknown"),
+                device_type.get("device_count", 0),
+                device_type.get("online_count", 0),
+                device_type.get("offline_count", 0),
+                device_type.get("unknown_count", 0),
+            ))
+
+        self.populate_table(
+            self.device_type_table,
+            rows,
+        )
+
+    # ========================================================
+    # CONNECTION STATISTICS UPDATES
+    # ========================================================
+
+    def update_connection_statistics(
+        self,
+        connection_types: list,
+        discovery_methods: list,
+    ) -> None:
+
+        connection_rows = []
+
+        for connection in connection_types:
+
+            connection = self.normalize_record(
+                connection
+            )
+
+            connection_rows.append((
+                connection.get(
+                    "connection_type",
+                    "Unknown",
+                ),
+                connection.get(
+                    "device_count",
+                    0,
+                ),
+            ))
+
+        method_rows = []
+
+        for method in discovery_methods:
+
+            method = self.normalize_record(method)
+
+            method_rows.append((
+                method.get(
+                    "discovery_method",
+                    "Unknown",
+                ),
+                method.get(
+                    "device_count",
+                    0,
+                ),
+            ))
+
+        self.populate_table(
+            self.connection_type_table,
+            connection_rows,
+        )
+
+        self.populate_table(
+            self.discovery_method_table,
+            method_rows,
+        )
+
+    # ========================================================
+    # DISCOVERY SESSION UPDATES
+    # ========================================================
+
+    def update_recent_discovery_sessions(
+        self,
+        sessions: list,
+    ) -> None:
+
+        rows = []
+
+        for session in sessions[:10]:
+
+            session = self.normalize_record(session)
+
+            rows.append((
+                session.get("id", "—"),
+                session.get("discovery_type", "Unknown"),
+                session.get("interface_name") or "—",
+                session.get("status", "Unknown"),
+                session.get("devices_found", 0),
+                session.get("started_at") or "—",
+                session.get("completed_at") or "—",
+            ))
+
+        self.populate_table(
+            self.discovery_sessions_table,
+            rows,
+        )
+
+        if rows:
+
+            self.discovery_sessions_label.setText(
+                f"Showing {len(rows)} recent discovery sessions."
+            )
+
+        else:
+
+            self.discovery_sessions_label.setText(
+                "No discovery sessions recorded."
+            )
+
+    # ========================================================
+    # RECENT DEVICE UPDATES
+    # ========================================================
+
+    def update_recent_devices(
+        self,
+        devices: list,
+    ) -> None:
+
+        rows = []
+
+        for device in devices[:10]:
+
+            device = self.normalize_record(device)
+
+            rows.append((
+                device.get("name", "Unknown"),
+                device.get("device_type", "Unknown"),
+                device.get("manufacturer") or "—",
+                device.get("connection_type", "Manual"),
+                self.format_address(device),
+                device.get("discovery_status", "Unknown"),
+                device.get("last_discovered") or "—",
+            ))
+
+        self.populate_table(
+            self.recent_devices_table,
+            rows,
+        )
+
+    # ========================================================
+    # RECENT OBSERVATION UPDATES
+    # ========================================================
+
+    def update_recent_observations(
+        self,
+        observations: list,
+    ) -> None:
+
+        rows = []
+
+        for observation in observations[:10]:
+
+            observation = self.normalize_record(
+                observation
+            )
+
+            confidence = float(
+                observation.get(
+                    "classification_confidence",
+                    0.0,
+                ) or 0.0
+            )
+
+            registered = (
+                observation.get(
+                    "registered_device_id"
+                ) is not None
+            )
+
+            rows.append((
+                observation.get("device_name", "Unknown"),
+                observation.get("device_type", "Unknown"),
+                observation.get("connection_type", "Unknown"),
+                self.format_address(observation),
+                observation.get("discovery_method", "Unknown"),
+                f"{confidence * 100:.1f}%",
+                "Yes" if registered else "No",
+                observation.get("discovered_at") or "—",
+            ))
+
+        self.populate_table(
+            self.recent_observations_table,
+            rows,
+        )
+
+    # ========================================================
+    # REORDER RECOMMENDATION UPDATES
+    # ========================================================
+
+    def update_reorder_recommendations(
+        self,
+        recommendations: list,
+    ) -> None:
+
+        rows = []
+
+        total_cost = sum(
+            recommendation.get("estimated_cost", 0)
+            for recommendation in recommendations
+        )
+
+        for recommendation in recommendations[:20]:
+
+            rows.append((
+                recommendation.get("name", "Unknown"),
+                recommendation.get("part_number") or "—",
+                recommendation.get("supplier") or "—",
+                recommendation.get("current_quantity", 0),
+                recommendation.get("minimum_quantity", 0),
+                recommendation.get("recommended_quantity", 0),
+                self.format_currency(
+                    recommendation.get("estimated_cost", 0)
+                ),
+            ))
 
         self.populate_table(
             self.reorder_table,
             rows,
-            numeric_columns=(2, 3, 4, 5)
         )
 
-        total_units = sum(
-            item["recommended_quantity"]
-            for item in recommendations
+        self.reorder_total_label.setText(
+            f"Estimated total reorder cost: "
+            f"{self.format_currency(total_cost)} | "
+            f"Showing {len(rows)} of "
+            f"{len(recommendations)} recommendations"
         )
 
-        self.reorder_summary_label.setText(
-            f"Showing {len(displayed):,} of "
-            f"{len(recommendations):,} recommendations"
-            f" | Total units needed: {total_units:,}"
-            f" | Estimated cost: ${total_cost:,.2f}"
-        )
-
-        self.reorder_summary_label.setWordWrap(True)
-
-    # --------------------------------------------------------
-    # Recent Transactions Update
-    # --------------------------------------------------------
+    # ========================================================
+    # STOCK TRANSACTION UPDATES
+    # ========================================================
 
     def update_recent_transactions(
         self,
-        transactions: list[dict]
+        transactions: list,
     ) -> None:
 
         components = (
@@ -1360,149 +1911,262 @@ class DashboardPage(QWidget):
             "ADJUSTMENT": "Adjustment",
         }
 
-        displayed = transactions[
-            :self.MAX_TRANSACTION_ROWS
-        ]
-
         rows = []
 
-        changes = []
+        for transaction in transactions[:10]:
 
-        for transaction in displayed:
+            transaction = self.normalize_record(
+                transaction
+            )
 
-            component_id = transaction["component_id"]
+            component_id = transaction.get(
+                "component_id"
+            )
 
-            transaction_type = transaction[
-                "transaction_type"
-            ]
+            transaction_type = transaction.get(
+                "transaction_type",
+                "Unknown",
+            )
 
-            change = transaction["quantity_change"]
+            quantity_change = int(
+                transaction.get(
+                    "quantity_change",
+                    0,
+                )
+            )
 
-            changes.append(change)
-
-            rows.append([
-                transaction["timestamp"],
-
+            rows.append((
                 component_names.get(
                     component_id,
-                    f"Component #{component_id}"
+                    f"Component #{component_id}",
                 ),
-
                 transaction_labels.get(
                     transaction_type,
-                    transaction_type
+                    transaction_type,
                 ),
-
-                f"{transaction['previous_quantity']:,}",
-
-                f"{change:+,}",
-
-                f"{transaction['new_quantity']:,}",
-
-                transaction["reason"] or "",
-            ])
+                f"{quantity_change:+d}",
+                transaction.get("previous_quantity", 0),
+                transaction.get("new_quantity", 0),
+                transaction.get("reason") or "—",
+                transaction.get("timestamp") or "—",
+            ))
 
         self.populate_table(
             self.transactions_table,
             rows,
-            numeric_columns=(3, 4, 5)
         )
 
-        for row, change in enumerate(changes):
+    # ========================================================
+    # DASHBOARD DATA RETRIEVAL
+    # ========================================================
 
-            item = self.transactions_table.item(
-                row, 4
-            )
+    def get_inventory_data(self) -> dict:
 
-            if item is not None:
+        return self.inventory_service.get_dashboard_data()
 
-                color = (
-                    "#16a34a"
-                    if change > 0
-                    else "#dc2626"
-                )
+    def get_network_data(self) -> dict:
 
-                item.setForeground(
-                    QColor(color)
-                )
+        if self.discovery_service is not None:
 
-        self.transaction_summary_label.setText(
-            f"Showing {len(displayed):,} "
-            "most recent stock transactions"
-        )
+            return self.discovery_service.get_dashboard_data()
 
-    # --------------------------------------------------------
-    # Generic Table Population
-    # --------------------------------------------------------
+        return self.database.get_network_dashboard_data()
 
-    def populate_table(
-        self,
-        table: QTableWidget,
-        rows: list,
-        status_column=None,
-        numeric_columns=()
-    ) -> None:
+    def get_system_data(self) -> dict:
 
-        table.setUpdatesEnabled(False)
+        return self.database.get_dashboard_statistics()
 
-        previous_state = table.blockSignals(True)
+    # ========================================================
+    # DASHBOARD REFRESH
+    # ========================================================
+
+    @Slot()
+    def refresh_dashboard(self, *_args) -> None:
+
+        self.refresh_button.setEnabled(False)
 
         try:
 
-            table.clearContents()
+            inventory_data = self.get_inventory_data()
 
-            table.setRowCount(len(rows))
+            network_data = self.get_network_data()
 
-            for row_index, values in enumerate(rows):
+            system_data = self.get_system_data()
 
-                for column_index, value in enumerate(values):
+            inventory_summary = inventory_data.get(
+                "summary",
+                {},
+            )
 
-                    item = QTableWidgetItem(
-                        "" if value is None else str(value)
-                    )
+            device_statistics = network_data.get(
+                "device_statistics",
+                {},
+            )
 
-                    if column_index in numeric_columns:
+            discovery_statistics = network_data.get(
+                "discovery_statistics",
+                {},
+            )
 
-                        item.setTextAlignment(
-                            Qt.AlignmentFlag.AlignRight
-                            | Qt.AlignmentFlag.AlignVCenter
-                        )
+            self.update_inventory_cards(
+                inventory_summary
+            )
 
-                    if column_index == status_column:
+            self.update_device_cards(
+                device_statistics
+            )
 
-                        color = self.STOCK_COLORS.get(
-                            str(value)
-                        )
+            self.update_discovery_cards(
+                discovery_statistics,
+                network_data.get("latest_session"),
+            )
 
-                        if color:
+            self.update_system_cards(
+                system_data
+            )
 
-                            item.setForeground(
-                                QColor(color)
-                            )
+            self.update_stock_distribution(
+                inventory_summary
+            )
 
-                            font = item.font()
+            self.update_stock_alerts(
+                inventory_data
+            )
 
-                            font.setBold(True)
+            self.update_category_statistics(
+                inventory_data.get(
+                    "category_statistics",
+                    [],
+                )
+            )
 
-                            item.setFont(font)
+            self.update_device_type_statistics(
+                network_data.get(
+                    "device_types",
+                    [],
+                )
+            )
 
-                    table.setItem(
-                        row_index,
-                        column_index,
-                        item
-                    )
+            self.update_connection_statistics(
+                network_data.get(
+                    "connection_types",
+                    [],
+                ),
+                network_data.get(
+                    "discovery_methods",
+                    [],
+                ),
+            )
+
+            self.update_recent_discovery_sessions(
+                network_data.get(
+                    "recent_sessions",
+                    [],
+                )
+            )
+
+            self.update_recent_devices(
+                network_data.get(
+                    "recent_devices",
+                    [],
+                )
+            )
+
+            self.update_recent_observations(
+                network_data.get(
+                    "recent_records",
+                    [],
+                )
+            )
+
+            self.update_reorder_recommendations(
+                inventory_data.get(
+                    "reorder_recommendations",
+                    [],
+                )
+            )
+
+            self.update_recent_transactions(
+                inventory_data.get(
+                    "recent_transactions",
+                    [],
+                )
+            )
+
+            timestamp = datetime.now().strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+
+            self.last_updated_label.setText(
+                f"Last updated: {timestamp}"
+            )
+
+            LOGGER.debug(
+                "Dashboard refreshed successfully."
+            )
+
+        except Exception as error:
+
+            LOGGER.exception(
+                "Unable to refresh dashboard."
+            )
+
+            self.last_updated_label.setText(
+                "Last refresh failed. Displayed data "
+                "may be incomplete or outdated."
+            )
+
+            QMessageBox.warning(
+                self,
+                "Dashboard Error",
+                f"Unable to refresh dashboard:\n{error}",
+            )
 
         finally:
 
-            table.blockSignals(previous_state)
+            self.refresh_button.setEnabled(True)
 
-            table.setUpdatesEnabled(True)
+    # ========================================================
+    # SERVICE CONFIGURATION
+    # ========================================================
 
-    # --------------------------------------------------------
-    # Compatibility Refresh Method
-    # --------------------------------------------------------
+    def set_discovery_service(
+        self,
+        discovery_service: DiscoveryService,
+    ) -> None:
 
-    def refresh(self) -> None:
-        """Provide a general page refresh interface."""
+        self.discovery_service = discovery_service
 
         self.refresh_dashboard()
+
+    # ========================================================
+    # REFRESH ALIASES
+    # ========================================================
+
+    def refresh(self) -> None:
+
+        self.refresh_dashboard()
+
+    def refresh_page(self) -> None:
+
+        self.refresh_dashboard()
+
+    # ========================================================
+    # NAVIGATION
+    # ========================================================
+
+    def navigate_to_components(self) -> None:
+
+        self.navigation_requested.emit("components")
+
+    def navigate_to_devices(self) -> None:
+
+        self.navigation_requested.emit("devices")
+
+    def navigate_to_sensors(self) -> None:
+
+        self.navigation_requested.emit("sensors")
+
+    def navigate_to_projects(self) -> None:
+
+        self.navigation_requested.emit("projects")

@@ -1,6 +1,6 @@
 """
 CircuitVault - mDNS Device Discovery
-Version: 0.3.0
+Version: 0.3.1
 
 Responsibilities:
     - Discover advertised local mDNS services
@@ -13,6 +13,9 @@ Responsibilities:
     - Support discovery cancellation
     - Report discovery progress
     - Release network resources
+
+Revision: selected-adapter IPv4/IPv6 browsing, QU and QM queries,
+bounded resolution and diagnostics. Physical validation is pending.
 """
 
 import ipaddress
@@ -29,6 +32,7 @@ from zeroconf import (
     ServiceListener,
     ServiceInfo,
     IPVersion,
+    DNSQuestionType,
 )
 
 from models.discovered_device import DiscoveredDevice
@@ -42,9 +46,11 @@ LOGGER = logging.getLogger(__name__)
 # CONFIGURATION
 # ============================================================
 
-DEFAULT_DISCOVERY_TIMEOUT = 5.0
+DEFAULT_DISCOVERY_TIMEOUT = 20.0
 
-DEFAULT_RESOLUTION_TIMEOUT = 1500
+DEFAULT_RESOLUTION_TIMEOUT = 4000
+MAX_SERVICE_TYPES = 64
+MAX_RESOLUTION_SECONDS = 30.0
 
 DEFAULT_SERVICE_TYPES = (
     "_http._tcp.local.",
@@ -474,37 +480,19 @@ class MDNSDiscovery:
     def extract_addresses(
         service_info: ServiceInfo
     ) -> list[str]:
-        """Retrieve valid advertised IPv4 addresses."""
-
+        """Collect advertised IPv4 and IPv6 addresses, preferring IPv4."""
         addresses = []
-
-        for address in service_info.parsed_addresses(
-            IPVersion.V4Only
-        ):
-
+        for address in service_info.parsed_scoped_addresses(IPVersion.All):
             try:
-
-                ip = ipaddress.IPv4Address(address)
-
+                ip = ipaddress.ip_address(address)
             except ValueError:
-
                 continue
-
-            if (
-                ip.is_unspecified
-                or ip.is_multicast
-                or ip.is_loopback
-            ):
-
+            if ip.is_unspecified or ip.is_multicast or ip.is_loopback:
                 continue
-
             normalized = str(ip)
-
             if normalized not in addresses:
-
                 addresses.append(normalized)
-
-        return addresses
+        return sorted(addresses, key=lambda a: ipaddress.ip_address(a).version)
 
     @staticmethod
     def select_primary_address(
@@ -515,7 +503,14 @@ class MDNSDiscovery:
 
             return ""
 
-        return addresses[0]
+        for address in addresses:
+            ip = ipaddress.ip_address(address)
+            # An unscoped IPv6 link-local address is ambiguous. Keep it in
+            # metadata, but do not store it as a usable endpoint.
+            if ip.version == 6 and ip.is_link_local and "%" not in address:
+                continue
+            return address
+        return ""
 
     # ========================================================
     # DEVICE CONSTRUCTION
@@ -592,51 +587,35 @@ class MDNSDiscovery:
     # ========================================================
 
     def resolve_service(
-        self,
-        zeroconf: Zeroconf,
-        service_type: str,
-        service_name: str
+        self, zeroconf: Zeroconf, service_type: str, service_name: str,
+        *, timeout_ms: Optional[int] = None,
     ) -> Optional[DiscoveredDevice]:
-        """Resolve a single advertised service."""
-
+        """Resolve an advertised service using both standard query modes."""
         if self.is_cancelled:
-
             return None
-
+        budget = min(self.resolution_timeout, timeout_ms or self.resolution_timeout)
+        deadline = time.monotonic() + budget / 1000
         try:
-
-            service_info = zeroconf.get_service_info(
-                service_type,
-                service_name,
-                timeout=self.resolution_timeout
+            info = zeroconf.get_service_info(
+                service_type, service_name, timeout=max(1, budget // 2),
+                question_type=DNSQuestionType.QU,
             )
-
-            if service_info is None:
-
-                self._record_error(
-                    f"Unable to resolve service: "
-                    f"{service_name}"
+            remaining = int((deadline - time.monotonic()) * 1000)
+            if info is None and remaining > 0 and not self.is_cancelled:
+                info = zeroconf.get_service_info(
+                    service_type, service_name, timeout=remaining,
+                    question_type=DNSQuestionType.QM,
                 )
-
-                return None
-
             if self.is_cancelled:
-
                 return None
-
-            return self.create_discovered_device(
-                service_info,
-                service_type,
-                service_name
-            )
-
+            if info is None:
+                self._record_error(f"Unable to resolve service: {service_name}")
+                return None
+            LOGGER.info("Resolved %s: host=%s, addresses=%s, port=%s",
+                        service_name, info.server, self.extract_addresses(info), info.port)
+            return self.create_discovered_device(info, service_type, service_name)
         except Exception as error:
-
-            self._record_error(
-                f"Service resolution failed for "
-                f"{service_name}: {error}"
-            )
-
+            self._record_error(f"Service resolution failed for {service_name}: {error}")
             return None
 
     # ========================================================
@@ -734,248 +713,154 @@ class MDNSDiscovery:
     def discover(
         self,
         interface_name: str,
-        progress_callback: Optional[
-            Callable[[int, str], None]
-        ] = None,
-        device_callback: Optional[
-            Callable[[DiscoveredDevice], None]
-        ] = None
+        progress_callback: Optional[Callable[[int, str], None]] = None,
+        device_callback: Optional[Callable[[DiscoveredDevice], None]] = None,
     ) -> list[DiscoveredDevice]:
-        """
-        Discover advertised services on a selected interface.
+        """Discover DNS-SD advertisements on an authorized selected adapter.
 
-        Only select networks where discovery is authorized.
-        This method is blocking and should run in a worker
-        thread when used by the GUI.
+        Blocking: call from the existing discovery worker. No subnet sweep,
+        credential access or firewall modifications. A responding service is
+        an observation, not verified hardware identity.
         """
-
         with self._state_lock:
-
             if self._running:
-
-                raise MDNSDiscoveryError(
-                    "An mDNS discovery operation "
-                    "is already running."
-                )
-
+                raise MDNSDiscoveryError("An mDNS discovery operation is already running.")
             self._running = True
-
             self._results = []
-
             self._errors = []
-
             self._cancel_event.clear()
-
             self._interface_name = interface_name
-
             self._duration = 0.0
-
         started_at = time.monotonic()
-
         zeroconf = None
-
         browsers = []
-
         listener = MDNSServiceListener()
+        type_listener = MDNSServiceListener()
+        meta_type = "_services._dns-sd._udp.local."
+        active_types = set(self.service_types[:MAX_SERVICE_TYPES])
+        self._transport = "Not started"
+        self._query_modes = []
+        self._announcements = 0
+
+        def stop_browsers():
+            while browsers:
+                browser = browsers.pop()
+                try:
+                    browser.cancel()
+                except Exception as error:
+                    LOGGER.warning("Unable to cancel browser: %s", error)
+
+        def browse(service_type, service_listener, mode):
+            if self.is_cancelled:
+                return
+            try:
+                browsers.append(ServiceBrowser(
+                    zeroconf, service_type, listener=service_listener,
+                    question_type=mode,
+                ))
+            except Exception as error:
+                self._record_error(f"Cannot browse {service_type} ({mode.name}): {error}")
 
         try:
-
-            self.notify_progress(
-                progress_callback,
-                0,
-                "Initializing mDNS discovery..."
-            )
-
-            addresses = self.resolve_interface(
-                interface_name
-            )
-
+            self.notify_progress(progress_callback, 0, "Initializing mDNS discovery...")
+            ipv4 = self.resolve_interface(interface_name)
+            # Compatibility with existing injected interface-manager test doubles.
+            bindings = getattr(self.interface_manager, "get_mdns_bindings", None)
+            if callable(bindings):
+                adapter_bindings = bindings(interface_name)
+                ipv4 = adapter_bindings["ipv4"]
+                index = adapter_bindings.get("ipv6_index")
+            else:
+                index = None
             if self.is_cancelled:
-
                 return self.get_results()
+            if index:
+                try:
+                    zeroconf = Zeroconf(interfaces=[*ipv4, index], ip_version=IPVersion.All)
+                    self._transport = "IPv4 + IPv6"
+                except Exception as error:
+                    self._record_error(f"Dual-stack initialization failed; using selected IPv4 adapter: {error}")
+            if zeroconf is None:
+                zeroconf = Zeroconf(interfaces=ipv4, ip_version=IPVersion.V4Only)
+                self._transport = "IPv4"
+            LOGGER.info("mDNS adapter=%s transport=%s IPv4=%s IPv6 index=%s",
+                        interface_name, self._transport, ipv4, index)
 
-            zeroconf = Zeroconf(
-                interfaces=addresses,
-                ip_version=IPVersion.V4Only
-            )
-
-            LOGGER.info(
-                "Starting mDNS discovery on %s",
-                interface_name
-            )
-
-            # Start service browsers.
-
-            for service_type in self.service_types:
-
+            # QU requests unicast replies; QM requests multicast replies.
+            # Neither forces the responder to reply, nor changes firewall policy.
+            for phase, mode in enumerate((DNSQuestionType.QU, DNSQuestionType.QM)):
                 if self.is_cancelled:
-
                     break
-
-                browser = ServiceBrowser(
-                    zeroconf,
-                    service_type,
-                    listener
-                )
-
-                browsers.append(browser)
-
-            # Collect service announcements.
-
-            browse_started = time.monotonic()
-
-            while not self.is_cancelled:
-
-                elapsed = (
-                    time.monotonic() - browse_started
-                )
-
-                if elapsed >= self.timeout:
-
-                    break
-
-                progress = 5 + int(
-                    (elapsed / self.timeout) * 45
-                )
-
-                self.notify_progress(
-                    progress_callback,
-                    progress,
-                    (
-                        "Discovering advertised services "
-                        f"({listener.get_service_count()} found)"
-                    )
-                )
-
-                self._cancel_event.wait(0.1)
-
+                self._query_modes.append(mode.name)
+                LOGGER.info("Starting DNS-SD %s phase", mode.name)
+                browse(meta_type, type_listener, mode)
+                for service_type in sorted(active_types):
+                    browse(service_type, listener, mode)
+                phase_start = time.monotonic()
+                phase_seconds = self.timeout / 2
+                while not self.is_cancelled:
+                    for _, candidate in type_listener.get_services():
+                        candidate = candidate.lower()
+                        if candidate == meta_type or candidate in active_types:
+                            continue
+                        if len(active_types) >= MAX_SERVICE_TYPES:
+                            break
+                        try:
+                            self.normalize_service_types([candidate])
+                        except ValueError:
+                            continue
+                        active_types.add(candidate)
+                        browse(candidate, listener, mode)
+                    elapsed = time.monotonic() - phase_start
+                    if elapsed >= phase_seconds:
+                        break
+                    progress = 5 + int(45 * (phase + elapsed / phase_seconds) / 2)
+                    self.notify_progress(progress_callback, progress,
+                                         f"DNS-SD {mode.name}: {listener.get_service_count()} services")
+                    self._cancel_event.wait(0.1)
+                # Preserve the listener's observations across query modes.
+                stop_browsers()
             if self.is_cancelled:
-
                 return self.get_results()
-
             services = listener.get_services()
-
-            total_services = len(services)
-
-            self.notify_progress(
-                progress_callback,
-                50,
-                f"Resolving {total_services} services..."
-            )
-
-            # Resolve collected service announcements.
-
-            for index, service in enumerate(services):
-
+            self._announcements = len(services)
+            LOGGER.info("DNS-SD announced %d services", len(services))
+            if not services:
+                self._record_error("No DNS-SD announcements received. Verify that devices advertise services and that the selected network permits mDNS.")
+            self.notify_progress(progress_callback, 50, f"Resolving {len(services)} services...")
+            deadline = time.monotonic() + MAX_RESOLUTION_SECONDS
+            for number, (service_type, service_name) in enumerate(services, 1):
                 if self.is_cancelled:
-
                     break
-
-                service_type, service_name = service
-
-                device = self.resolve_service(
-                    zeroconf,
-                    service_type,
-                    service_name
-                )
-
-                if device is not None:
-
-                    if self.add_result(device):
-
-                        self.notify_device(
-                            device_callback,
-                            device
-                        )
-
-                progress = 50 + int(
-                    ((index + 1) / total_services) * 49
-                )
-
-                self.notify_progress(
-                    progress_callback,
-                    progress,
-                    (
-                        f"Resolved {index + 1} "
-                        f"of {total_services} services"
-                    )
-                )
-
+                remaining = int((deadline - time.monotonic()) * 1000)
+                if remaining <= 0:
+                    self._record_error("Resolution time budget reached; some services were not resolved.")
+                    break
+                device = self.resolve_service(zeroconf, service_type, service_name,
+                                              timeout_ms=remaining)
+                if device is not None and not self.is_cancelled and self.add_result(device):
+                    self.notify_device(device_callback, device)
+                self.notify_progress(progress_callback, 50 + int(49 * number / len(services)),
+                                     f"Resolved {number} of {len(services)} services")
             if not self.is_cancelled:
-
-                self.notify_progress(
-                    progress_callback,
-                    100,
-                    (
-                        "mDNS discovery completed. "
-                        f"{self.get_result_count()} "
-                        "observations found."
-                    )
-                )
-
+                self.notify_progress(progress_callback, 100,
+                                     f"mDNS discovery completed: {self.get_result_count()} observations")
             return self.get_results()
-
         except Exception as error:
-
             self._record_error(str(error))
-
-            LOGGER.exception(
-                "mDNS discovery failed."
-            )
-
-            raise MDNSDiscoveryError(
-                f"mDNS discovery failed: {error}"
-            ) from error
-
+            LOGGER.exception("mDNS discovery failed")
+            raise MDNSDiscoveryError(f"mDNS discovery failed: {error}") from error
         finally:
-
-            # Stop all service browsers.
-
-            for browser in browsers:
-
-                try:
-
-                    browser.cancel()
-
-                except Exception:
-
-                    LOGGER.exception(
-                        "Unable to cancel service browser."
-                    )
-
-            # Release Zeroconf network resources.
-
+            stop_browsers()
             if zeroconf is not None:
-
                 try:
-
                     zeroconf.close()
-
                 except Exception:
-
-                    LOGGER.exception(
-                        "Unable to close Zeroconf."
-                    )
-
-            self._duration = round(
-                time.monotonic() - started_at,
-                3
-            )
-
+                    LOGGER.exception("Unable to close Zeroconf")
+            self._duration = round(time.monotonic() - started_at, 3)
             with self._state_lock:
-
                 self._running = False
-
-            if self.is_cancelled:
-
-                LOGGER.info(
-                    "mDNS discovery cancelled."
-                )
-
-            LOGGER.info(
-                "mDNS discovery ended after %.3f seconds.",
-                self._duration
-            )
+            LOGGER.info("mDNS discovery ended after %.3f seconds", self._duration)
 
     # ========================================================
     # DISCOVERY STATISTICS
@@ -1015,6 +900,9 @@ class MDNSDiscovery:
             "is_running": self.is_running,
             "is_cancelled": self.is_cancelled,
             "duration_seconds": self.duration,
+            "transport": getattr(self, "_transport", "Not started"),
+            "query_modes": list(getattr(self, "_query_modes", [])),
+            "announcements": getattr(self, "_announcements", 0),
             "total_observations": len(results),
             "unique_hostnames": len(hostnames),
             "unique_ip_addresses": len(addresses),

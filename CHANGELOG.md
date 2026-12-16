@@ -1,7 +1,26 @@
 # Changelog
 
 ## Unreleased
-- Planned: network device discovery (v0.3.0).
+- Planned: live sensor integration (v0.4.0).
+
+## 0.3.0 — Development milestone (final validation pending)
+
+### Added
+- Schema 3 migration expanding device metadata and adding discovery sessions and records.
+- Local interface selection, mDNS service discovery and USB serial enumeration.
+- Heuristic hardware classification, observation history and explicit registration/association.
+- Background discovery worker, progress and cooperative cancellation.
+- Device editor, discovery dialog, history viewer and expanded dashboard statistics.
+
+### Changed
+- Shared database and discovery dependencies in the main window.
+- Restored v0.2.0 inventory fixtures alongside discovery fixtures; removed outdated DevicesPage test substitution.
+- Updated stylesheet and navigation integration.
+
+### Verification
+- Automated suite reported passing by developer; not independently rerun here.
+- Physical hardware, migration from real backups, cancellation/shutdown and executable validation remain pending.
+- Development tag only after acceptance; no GitHub Release.
 
 ## 0.2.0 — Development milestone
 

@@ -1,6 +1,6 @@
 """
 CircuitVault - Network Scanner
-Version: 0.3.0
+Version: 0.3.1
 
 Responsibilities:
     - Coordinate network and USB discovery
@@ -13,6 +13,10 @@ Responsibilities:
     - Report discovery progress
     - Collect discovery statistics
     - Generate discovery records
+    - Log engine results and rejected observations
+
+Revision: dual-stack mDNS diagnostics; existing USB and registration APIs retained.
+Hardware and integration tests remain pending.
 """
 
 import logging
@@ -562,12 +566,14 @@ class NetworkScanner:
             return
 
         if self.is_duplicate(device):
+            LOGGER.debug("Duplicate observation skipped: %s", device.name)
             return
 
         try:
 
             observation = deepcopy(device)
 
+            LOGGER.debug("Validating observation: %s", observation.name)
             observation.validate()
 
             try:
@@ -588,6 +594,8 @@ class NetworkScanner:
                 return
 
             if self._add_result(observation):
+                LOGGER.info("Accepted observation: %s | %s",
+                            observation.name, observation.device_type)
 
                 self._notify_device(
                     device_callback,
@@ -648,6 +656,7 @@ class NetworkScanner:
             if self.is_cancelled:
                 return
 
+            LOGGER.info("Network discovery interface: %s", interface_name)
             results = self.mdns_discovery.discover(
                 interface_name=interface_name,
 
@@ -668,6 +677,14 @@ class NetworkScanner:
                 ),
             )
 
+            LOGGER.info("mDNS engine returned %d observations", len(results))
+            # Report protocol diagnostics without changing discovery records.
+            statistics = getattr(self.mdns_discovery, "get_statistics", None)
+            if callable(statistics):
+                LOGGER.info("mDNS statistics: %s", statistics())
+            if not results and not self.is_cancelled:
+                LOGGER.warning("No mDNS observations received on %s; check adapter selection and service advertisements.", interface_name)
+
             # Process returned observations that were not
             # already delivered through the callback.
 
@@ -683,6 +700,7 @@ class NetworkScanner:
 
         finally:
 
+            LOGGER.info("Scanner accepted %d observations so far", self.get_result_count())
             self._collect_engine_errors(
                 "mDNS",
                 self.mdns_discovery.get_errors(),
@@ -1363,7 +1381,7 @@ if __name__ == "__main__":
     from pprint import pprint
 
     logging.basicConfig(
-        level=logging.INFO,
+        level=logging.DEBUG,
         format="%(levelname)s | %(message)s",
     )
 

@@ -1,18 +1,24 @@
 """
 CircuitVault - Application Entry Point
-Version: 0.2.0
+Version: 0.3.0
+File: main.py
 
 Responsibilities:
-    - Initialize the Qt application
+    - Initialize the QApplication
     - Configure application metadata
     - Configure application logging
-    - Resolve application resource paths
-    - Load the application stylesheet
+    - Resolve development and packaged resource paths
     - Initialize the database manager
+    - Load the application stylesheet and icon
     - Launch the main application window
-    - Handle startup errors
-    - Support PyInstaller executable builds
-    - Manage application shutdown
+    - Handle startup errors and unhandled exceptions
+    - Support PyInstaller executable distribution
+
+Integration notes:
+    - MainWindow handles database initialization and migrations.
+    - Network discovery is initiated by the user, not at startup.
+    - Windows executable data is stored in LOCALAPPDATA.
+    - Runtime integration and executable testing remain pending.
 """
 
 import os
@@ -22,9 +28,9 @@ import traceback
 
 from pathlib import Path
 from logging.handlers import RotatingFileHandler
+from typing import Optional
 
 from PySide6.QtCore import Qt
-
 from PySide6.QtGui import QIcon
 
 from PySide6.QtWidgets import (
@@ -38,40 +44,34 @@ from app.main_window import (
     MainWindow,
     APPLICATION_NAME,
     APPLICATION_VERSION,
+    APPLICATION_DESCRIPTION,
 )
 
-
-# ============================================================
-# APPLICATION CONFIGURATION
-# ============================================================
-
-ORGANIZATION_NAME = "CircuitVault"
-
-APPLICATION_DESCRIPTION = (
-    "Electronics Component and Inventory Manager"
-)
-
-STYLESHEET_PATH = "styles/main.qss"
-
-APPLICATION_ICON_PATH = "assets/icons/circuitvault.ico"
-
-LOG_FILENAME = "circuitvault.log"
-
-MAX_LOG_SIZE = 5 * 1024 * 1024
-
-LOG_BACKUP_COUNT = 3
 
 LOGGER = logging.getLogger(__name__)
 
+ORGANIZATION_NAME = "CircuitVault"
+
+DATABASE_FILENAME = "circuitvault.db"
+LOG_FILENAME = "circuitvault.log"
+
+STYLESHEET_PATH = "styles/main.qss"
+APPLICATION_ICON_PATH = "assets/icons/circuitvault.ico"
+
+LOG_MAX_BYTES = 5 * 1024 * 1024
+LOG_BACKUP_COUNT = 3
+
 
 # ============================================================
-# APPLICATION PATHS
+# APPLICATION ENVIRONMENT
 # ============================================================
 
 def is_frozen() -> bool:
-    """Determine whether the application is packaged."""
+    """Determine whether CircuitVault is running as an executable."""
 
-    return bool(getattr(sys, "frozen", False))
+    return bool(
+        getattr(sys, "frozen", False)
+    )
 
 
 def get_base_directory() -> Path:
@@ -79,15 +79,15 @@ def get_base_directory() -> Path:
 
     if is_frozen():
 
-        bundle_directory = getattr(
+        bundled_directory = getattr(
             sys,
             "_MEIPASS",
-            None
+            None,
         )
 
-        if bundle_directory:
+        if bundled_directory:
 
-            return Path(bundle_directory)
+            return Path(bundled_directory)
 
         return Path(sys.executable).resolve().parent
 
@@ -95,10 +95,14 @@ def get_base_directory() -> Path:
 
 
 def get_resource_path(relative_path: str) -> Path:
-    """Resolve a bundled or source resource path."""
+    """Resolve a resource in development or packaged mode."""
 
     return get_base_directory() / relative_path
 
+
+# ============================================================
+# APPLICATION DATA DIRECTORY
+# ============================================================
 
 def get_application_data_directory() -> Path:
     """Return the persistent application data directory."""
@@ -109,7 +113,9 @@ def get_application_data_directory() -> Path:
 
     elif sys.platform == "win32":
 
-        local_app_data = os.environ.get("LOCALAPPDATA")
+        local_app_data = os.environ.get(
+            "LOCALAPPDATA"
+        )
 
         directory = (
             Path(local_app_data) / APPLICATION_NAME
@@ -128,7 +134,9 @@ def get_application_data_directory() -> Path:
 
     else:
 
-        xdg_data_home = os.environ.get("XDG_DATA_HOME")
+        xdg_data_home = os.environ.get(
+            "XDG_DATA_HOME"
+        )
 
         directory = (
             Path(xdg_data_home) / APPLICATION_NAME
@@ -141,37 +149,52 @@ def get_application_data_directory() -> Path:
 
     directory.mkdir(
         parents=True,
-        exist_ok=True
+        exist_ok=True,
     )
 
     return directory
 
 
+def get_database_path() -> Path:
+    """Return the persistent SQLite database path."""
+
+    return (
+        get_application_data_directory()
+        / DATABASE_FILENAME
+    )
+
+
 def get_log_directory() -> Path:
-    """Return the persistent application log directory."""
+    """Return the application logging directory."""
 
     directory = (
-        get_application_data_directory() / "logs"
+        get_application_data_directory()
+        / "logs"
     )
 
     directory.mkdir(
         parents=True,
-        exist_ok=True
+        exist_ok=True,
     )
 
     return directory
 
 
 # ============================================================
-# LOGGING CONFIGURATION
+# APPLICATION LOGGING
 # ============================================================
 
 def configure_logging() -> None:
-    """Configure rotating file and console logging."""
+    """Configure rotating file and development console logging."""
 
     root_logger = logging.getLogger()
 
-    root_logger.setLevel(logging.INFO)
+    root_logger.setLevel(logging.DEBUG)
+
+    for handler in root_logger.handlers[:]:
+
+        root_logger.removeHandler(handler)
+        handler.close()
 
     formatter = logging.Formatter(
         fmt=(
@@ -180,30 +203,21 @@ def configure_logging() -> None:
             "%(name)s | "
             "%(message)s"
         ),
-        datefmt="%Y-%m-%d %H:%M:%S"
+        datefmt="%Y-%m-%d %H:%M:%S",
     )
-
-    # Prevent duplicate logging handlers.
-
-    for handler in root_logger.handlers[:]:
-
-        root_logger.removeHandler(handler)
-
-        handler.close()
-
-    # Persistent file logging.
 
     try:
 
         log_path = (
-            get_log_directory() / LOG_FILENAME
+            get_log_directory()
+            / LOG_FILENAME
         )
 
         file_handler = RotatingFileHandler(
             filename=log_path,
-            maxBytes=MAX_LOG_SIZE,
+            maxBytes=LOG_MAX_BYTES,
             backupCount=LOG_BACKUP_COUNT,
-            encoding="utf-8"
+            encoding="utf-8",
         )
 
         file_handler.setLevel(logging.INFO)
@@ -212,16 +226,14 @@ def configure_logging() -> None:
 
         root_logger.addHandler(file_handler)
 
-    except OSError as error:
+    except (OSError, ValueError) as error:
 
         if sys.stderr is not None:
 
             print(
-                f"Unable to initialize file logging: {error}",
-                file=sys.stderr
+                f"Unable to configure file logging: {error}",
+                file=sys.stderr,
             )
-
-    # Console logging is available during development.
 
     if not is_frozen() and sys.stderr is not None:
 
@@ -229,7 +241,7 @@ def configure_logging() -> None:
             sys.stderr
         )
 
-        console_handler.setLevel(logging.INFO)
+        console_handler.setLevel(logging.DEBUG)
 
         console_handler.setFormatter(formatter)
 
@@ -241,27 +253,36 @@ def configure_logging() -> None:
             logging.NullHandler()
         )
 
+    logging.getLogger("zeroconf").setLevel(
+        logging.WARNING
+    )
+
     LOGGER.info("=" * 60)
 
     LOGGER.info(
         "Starting %s v%s",
         APPLICATION_NAME,
-        APPLICATION_VERSION
+        APPLICATION_VERSION,
     )
 
     LOGGER.info(
         "Python version: %s",
-        sys.version.split()[0]
+        sys.version.split()[0],
     )
 
     LOGGER.info(
         "Platform: %s",
-        sys.platform
+        sys.platform,
     )
 
     LOGGER.info(
-        "Packaged application: %s",
-        is_frozen()
+        "Execution mode: %s",
+        "Packaged" if is_frozen() else "Development",
+    )
+
+    LOGGER.info(
+        "Resource directory: %s",
+        get_base_directory(),
     )
 
 
@@ -269,46 +290,50 @@ def configure_logging() -> None:
 # APPLICATION INITIALIZATION
 # ============================================================
 
-def create_application() -> QApplication:
+def create_application(
+    arguments: Optional[list[str]] = None,
+) -> QApplication:
     """Create and configure the Qt application."""
 
-    app = QApplication(sys.argv)
+    application = QApplication(
+        arguments if arguments is not None else sys.argv
+    )
 
-    app.setApplicationName(
+    application.setApplicationName(
         APPLICATION_NAME
     )
 
-    app.setApplicationDisplayName(
+    application.setApplicationDisplayName(
         APPLICATION_NAME
     )
 
-    app.setApplicationVersion(
+    application.setApplicationVersion(
         APPLICATION_VERSION
     )
 
-    app.setOrganizationName(
+    application.setOrganizationName(
         ORGANIZATION_NAME
     )
 
-    app.setQuitOnLastWindowClosed(True)
+    application.setStyle("Fusion")
 
-    # Use a consistent cross-platform Qt widget style.
-
-    app.setStyle("Fusion")
+    application.setQuitOnLastWindowClosed(True)
 
     LOGGER.info(
         "Qt application initialized."
     )
 
-    return app
+    return application
 
 
 # ============================================================
-# STYLESHEET LOADING
+# APPLICATION STYLESHEET
 # ============================================================
 
-def load_stylesheet(app: QApplication) -> bool:
-    """Load the application's QSS stylesheet."""
+def load_stylesheet(
+    application: QApplication,
+) -> bool:
+    """Load the application QSS stylesheet."""
 
     stylesheet_path = get_resource_path(
         STYLESHEET_PATH
@@ -318,7 +343,7 @@ def load_stylesheet(app: QApplication) -> bool:
 
         LOGGER.warning(
             "Stylesheet not found: %s",
-            stylesheet_path
+            stylesheet_path,
         )
 
         return False
@@ -329,11 +354,12 @@ def load_stylesheet(app: QApplication) -> bool:
             encoding="utf-8"
         )
 
-        app.setStyleSheet(stylesheet)
+        application.setStyleSheet(
+            stylesheet
+        )
 
         LOGGER.info(
-            "Stylesheet loaded: %s",
-            stylesheet_path
+            "Application stylesheet loaded."
         )
 
         return True
@@ -351,8 +377,10 @@ def load_stylesheet(app: QApplication) -> bool:
 # APPLICATION ICON
 # ============================================================
 
-def load_application_icon(app: QApplication) -> bool:
-    """Load the application icon when available."""
+def load_application_icon(
+    application: QApplication,
+) -> bool:
+    """Load the optional CircuitVault application icon."""
 
     icon_path = get_resource_path(
         APPLICATION_ICON_PATH
@@ -362,7 +390,7 @@ def load_application_icon(app: QApplication) -> bool:
 
         LOGGER.debug(
             "Application icon not found: %s",
-            icon_path
+            icon_path,
         )
 
         return False
@@ -377,7 +405,7 @@ def load_application_icon(app: QApplication) -> bool:
 
         return False
 
-    app.setWindowIcon(icon)
+    application.setWindowIcon(icon)
 
     LOGGER.info(
         "Application icon loaded."
@@ -391,21 +419,21 @@ def load_application_icon(app: QApplication) -> bool:
 # ============================================================
 
 def create_database_manager() -> DatabaseManager:
-    """Construct the application's database manager."""
+    """Create the shared database manager."""
 
-    database_path = (
-        get_application_data_directory()
-        / "circuitvault.db"
-    )
-
-    database = DatabaseManager(
-        database_path=database_path
-    )
+    database_path = get_database_path()
 
     LOGGER.info(
         "Database path: %s",
-        database_path
+        database_path,
     )
+
+    database = DatabaseManager(
+        database_path=database_path,
+    )
+
+    # MainWindow initializes the database and applies
+    # schema migrations. Avoid initializing it twice.
 
     return database
 
@@ -415,43 +443,74 @@ def create_database_manager() -> DatabaseManager:
 # ============================================================
 
 def create_main_window(
-    database: DatabaseManager
+    database: DatabaseManager,
 ) -> MainWindow:
-    """Create the main CircuitVault window."""
+    """Create the CircuitVault main window."""
 
     window = MainWindow(
-        database=database
+        database=database,
+    )
+
+    application = QApplication.instance()
+
+    if application is not None:
+
+        icon = application.windowIcon()
+
+        if not icon.isNull():
+
+            window.setWindowIcon(icon)
+
+    LOGGER.info(
+        "Main window initialized."
     )
 
     LOGGER.info(
-        "Main application window initialized."
+        "Database schema version: %s",
+        database.get_schema_version(),
     )
 
     return window
 
 
 # ============================================================
-# ERROR DIALOG
+# APPLICATION ERROR DIALOG
 # ============================================================
 
 def show_error_dialog(
     title: str,
     message: str,
-    details: str = ""
+    details: str = "",
 ) -> None:
-    """Display an application error dialog."""
+    """Display an application error."""
 
-    if QApplication.instance() is None:
+    application = QApplication.instance()
+
+    if application is None:
+
+        if sys.stderr is not None:
+
+            print(
+                f"{title}: {message}",
+                file=sys.stderr,
+            )
+
+            if details:
+
+                print(
+                    details,
+                    file=sys.stderr,
+                )
 
         return
 
     dialog = QMessageBox()
 
-    dialog.setWindowTitle(title)
-
     dialog.setIcon(
         QMessageBox.Icon.Critical
     )
+
+    dialog.setWindowTitle(title)
 
     dialog.setTextFormat(
         Qt.TextFormat.PlainText
@@ -471,25 +530,25 @@ def show_error_dialog(
 
 
 # ============================================================
-# GLOBAL EXCEPTION HANDLER
+# UNHANDLED EXCEPTION HANDLER
 # ============================================================
 
 def handle_unhandled_exception(
     exception_type,
     exception_value,
-    exception_traceback
+    exception_traceback,
 ) -> None:
-    """Log unexpected Python exceptions."""
+    """Log unexpected application exceptions."""
 
     if issubclass(
         exception_type,
-        KeyboardInterrupt
+        KeyboardInterrupt,
     ):
 
         sys.__excepthook__(
             exception_type,
             exception_value,
-            exception_traceback
+            exception_traceback,
         )
 
         return
@@ -499,18 +558,47 @@ def handle_unhandled_exception(
         exc_info=(
             exception_type,
             exception_value,
-            exception_traceback
+            exception_traceback,
+        ),
+    )
+
+    details = "".join(
+        traceback.format_exception(
+            exception_type,
+            exception_value,
+            exception_traceback,
         )
     )
 
-    # Preserve normal traceback output during development.
+    application = QApplication.instance()
 
-    if not is_frozen() and sys.stderr is not None:
+    # Avoid creating GUI dialogs from background threads.
 
-        sys.__excepthook__(
-            exception_type,
-            exception_value,
-            exception_traceback
+    if application is not None:
+
+        from PySide6.QtCore import QThread
+
+        if QThread.currentThread() != application.thread():
+
+            return
+
+    try:
+
+        show_error_dialog(
+            "CircuitVault Error",
+            (
+                "An unexpected application error occurred.\n\n"
+                f"{exception_value}\n\n"
+                "Additional information may be available "
+                "in the application log."
+            ),
+            details=details,
+        )
+
+    except Exception:
+
+        LOGGER.exception(
+            "Unable to display exception dialog."
         )
 
 
@@ -519,63 +607,64 @@ def handle_unhandled_exception(
 # ============================================================
 
 def on_application_shutdown() -> None:
-    """Log the application shutdown event."""
+    """Record application shutdown."""
+
+    # MainWindow is responsible for cancelling discovery
+    # and preventing closure while workers remain active.
 
     LOGGER.info(
-        "Shutting down %s v%s.",
+        "%s v%s is shutting down.",
         APPLICATION_NAME,
-        APPLICATION_VERSION
+        APPLICATION_VERSION,
     )
 
 
 # ============================================================
-# MAIN APPLICATION
+# APPLICATION ENTRY POINT
 # ============================================================
 
 def main() -> int:
-    """Initialize and execute CircuitVault."""
+    """Launch CircuitVault."""
 
-    app = None
+    application = None
+    window = None
+
+    original_exception_hook = sys.excepthook
 
     try:
 
-        # Configure application logging.
-
         configure_logging()
 
-        # Register the global exception handler.
+        sys.excepthook = (
+            handle_unhandled_exception
+        )
 
-        sys.excepthook = handle_unhandled_exception
+        application = create_application()
 
-        # Initialize Qt.
-
-        app = create_application()
-
-        # Load application resources.
-
-        stylesheet_loaded = load_stylesheet(app)
-
-        load_application_icon(app)
-
-        # Construct the database manager.
-        #
-        # MainWindow initializes the database and applies
-        # schema migrations, so initialization is not
-        # repeated here.
-
-        database = create_database_manager()
-
-        # Initialize the main application window.
-
-        window = create_main_window(database)
-
-        # Connect shutdown events.
-
-        app.aboutToQuit.connect(
+        application.aboutToQuit.connect(
             on_application_shutdown
         )
 
-        # Display the main application window.
+        # Load application resources.
+
+        stylesheet_loaded = load_stylesheet(
+            application
+        )
+
+        load_application_icon(
+            application
+        )
+
+        # Create the persistent database manager.
+
+        database = create_database_manager()
+
+        # Initialize the main window, repositories,
+        # inventory services and discovery services.
+
+        window = create_main_window(
+            database
+        )
 
         window.show()
 
@@ -584,22 +673,26 @@ def main() -> int:
             window.statusBar().showMessage(
                 "Stylesheet unavailable. "
                 "Using the default Qt appearance.",
-                10000
+                6000,
             )
 
         LOGGER.info(
             "%s v%s started successfully.",
             APPLICATION_NAME,
-            APPLICATION_VERSION
+            APPLICATION_VERSION,
         )
 
-        # Execute the Qt event loop.
+        LOGGER.info(
+            "Device discovery is idle."
+        )
 
-        exit_code = app.exec()
+        # Enter the Qt event loop.
+
+        exit_code = application.exec()
 
         LOGGER.info(
             "Application exited with code %s.",
-            exit_code
+            exit_code,
         )
 
         return exit_code
@@ -610,45 +703,48 @@ def main() -> int:
             "Application interrupted."
         )
 
+        if window is not None:
+
+            window.close()
+
         return 130
 
     except Exception as error:
 
         LOGGER.exception(
-            "Application startup failed."
+            "CircuitVault failed to start or encountered "
+            "a fatal application error."
         )
 
-        error_details = traceback.format_exc()
+        details = traceback.format_exc()
 
-        if app is not None:
-
-            show_error_dialog(
-                title="CircuitVault Startup Error",
-                message=(
-                    "CircuitVault could not start.\n\n"
-                    f"{error}\n\n"
-                    "Check the application log for "
-                    "additional information."
-                ),
-                details=error_details
-            )
-
-        elif sys.stderr is not None:
-
-            print(
-                error_details,
-                file=sys.stderr
-            )
+        show_error_dialog(
+            "CircuitVault Startup Error",
+            (
+                f"Unable to run {APPLICATION_NAME} "
+                f"v{APPLICATION_VERSION}.\n\n"
+                f"{error}\n\n"
+                "Check the application log for additional "
+                "diagnostic information."
+            ),
+            details=details,
+        )
 
         return 1
 
     finally:
 
+        sys.excepthook = original_exception_hook
+
+        LOGGER.info(
+            "Application execution finished."
+        )
+
         logging.shutdown()
 
 
 # ============================================================
-# APPLICATION ENTRY POINT
+# PROGRAM EXECUTION
 # ============================================================
 
 if __name__ == "__main__":

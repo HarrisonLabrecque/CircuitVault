@@ -8,7 +8,7 @@ def test_reinitialization_preserves_records(database, repository, component):
     cid = repository.add_component(component)
     database.initialize_database()
     assert repository.get_component(cid).quantity == 10
-    assert database.get_schema_version() == 2
+    assert database.get_schema_version() == 3
 
 def test_newer_schema_rejected(database):
     import pytest

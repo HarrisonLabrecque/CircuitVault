@@ -1,6 +1,9 @@
 """
 CircuitVault - Device Classifier
-Version: 0.3.0
+Version: 0.3.1
+
+Revision: Improve Raspberry Pi model recognition from advertised names.
+Classification remains heuristic; hardware discovery has not been tested.
 
 Responsibilities:
     - Classify discovered electronic devices
@@ -611,6 +614,7 @@ class DeviceClassifier:
                 "raspberrypi",
                 "raspberry-pi",
                 "raspberrypi.local",
+                "raspberrypi4b",
                 "raspberry pi zero",
             )
         ):
@@ -623,6 +627,12 @@ class DeviceClassifier:
             ("raspberry pi zero w", "Zero W"),
             ("raspberry pi zero", "Zero"),
             ("raspberry pi 5", "5"),
+            ("raspberry pi 4 model b", "4B"),
+            ("raspberry pi 4b", "4B"),
+            ("raspberry pi 4 b", "4B"),
+            ("raspberrypi 4b", "4B"),
+            ("raspberry-pi-4b", "4B"),
+            ("raspberrypi4b", "4B"),
             ("raspberry pi 4", "4"),
             ("raspberry pi 3", "3"),
             ("raspberry pi 2", "2"),
@@ -1352,7 +1362,7 @@ if __name__ == "__main__":
 
     devices = [
         DiscoveredDevice.from_mdns(
-            name="Raspberry Pi 5",
+            name="Raspberry Pi 4B",
             hostname="raspberrypi.local",
             ip_address="192.168.1.100",
             service_type="_ssh._tcp.local.",
