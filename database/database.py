@@ -1,6 +1,6 @@
 """
 CircuitVault - Database Manager
-Version: 0.3.0
+Version: 0.4.0
 
 Responsibilities:
     - Manage SQLite database connections
@@ -13,6 +13,11 @@ Responsibilities:
     - Perform database integrity checks
     - Support database backups
     - Support PyInstaller deployments
+    - Provide live sensor and acquisition session statistics
+
+Integration: requires the v0.4.0 migrations.py (schema 4).
+Existing database APIs are preserved. Back up real databases before
+upgrading. Full GUI and acquisition integration testing is pending.
 """
 
 import os
@@ -1354,6 +1359,202 @@ class DatabaseManager:
         }
 
 
+    # ========================================================
+    # LIVE SENSOR STATISTICS - VERSION 0.4.0
+    # ========================================================
+
+    def get_sensor_statistics(self) -> dict:
+        """Return overall sensor and reading statistics."""
+        with self.get_connection() as connection:
+            sensors = connection.execute("""
+                SELECT COUNT(*) AS total_sensors,
+                       COALESCE(SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END), 0)
+                           AS enabled_sensors,
+                       COALESCE(SUM(CASE WHEN enabled = 0 THEN 1 ELSE 0 END), 0)
+                           AS disabled_sensors,
+                       COUNT(DISTINCT device_id) AS sensor_devices
+                FROM sensors
+            """).fetchone()
+            readings = connection.execute("""
+                SELECT COUNT(*) AS total_readings,
+                       COALESCE(SUM(CASE WHEN source = 'Manual' THEN 1 ELSE 0 END), 0)
+                           AS manual_readings,
+                       COALESCE(SUM(CASE WHEN source = 'Serial' THEN 1 ELSE 0 END), 0)
+                           AS serial_readings,
+                       COALESCE(SUM(CASE WHEN source = 'TCP' THEN 1 ELSE 0 END), 0)
+                           AS network_readings,
+                       COALESCE(SUM(CASE WHEN source = 'ROS2' THEN 1 ELSE 0 END), 0)
+                           AS ros2_readings,
+                       MAX(timestamp) AS last_reading_time
+                FROM sensor_readings
+            """).fetchone()
+            return {**dict(sensors), **dict(readings)}
+
+    def get_sensor_count(self) -> int:
+        """Return the number of configured sensors."""
+        with self.get_connection() as connection:
+            return int(connection.execute(
+                "SELECT COUNT(*) FROM sensors"
+            ).fetchone()[0])
+
+    def get_enabled_sensor_count(self) -> int:
+        """Return the number of enabled sensors."""
+        with self.get_connection() as connection:
+            return int(connection.execute(
+                "SELECT COUNT(*) FROM sensors WHERE enabled = 1"
+            ).fetchone()[0])
+
+    def get_sensor_reading_count(self) -> int:
+        """Return the number of stored readings, including legacy readings."""
+        with self.get_connection() as connection:
+            return int(connection.execute(
+                "SELECT COUNT(*) FROM sensor_readings"
+            ).fetchone()[0])
+
+    def get_sensor_metric_statistics(self) -> list[dict]:
+        """Summarize recorded measurements by metric and unit."""
+        with self.get_connection() as connection:
+            rows = connection.execute("""
+                SELECT metric, COALESCE(unit, '') AS unit,
+                       COUNT(*) AS reading_count,
+                       MIN(value) AS minimum_value,
+                       MAX(value) AS maximum_value,
+                       AVG(value) AS average_value
+                FROM sensor_readings
+                GROUP BY metric, COALESCE(unit, '')
+                ORDER BY metric COLLATE NOCASE, unit
+            """).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_sensor_source_statistics(self) -> list[dict]:
+        """Summarize readings by acquisition source."""
+        with self.get_connection() as connection:
+            rows = connection.execute("""
+                SELECT source, COUNT(*) AS reading_count,
+                       COUNT(DISTINCT device_id) AS device_count
+                FROM sensor_readings
+                GROUP BY source
+                ORDER BY source
+            """).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_recent_sensor_readings(self, limit: int = 100) -> list[dict]:
+        """Return recent readings together with their registered device names."""
+        self.validate_limit(limit)
+        with self.get_connection() as connection:
+            rows = connection.execute("""
+                SELECT readings.*, devices.name AS device_name
+                FROM sensor_readings AS readings
+                INNER JOIN devices ON devices.id = readings.device_id
+                ORDER BY julianday(readings.timestamp) DESC, readings.id DESC
+                LIMIT ?
+            """, (limit,)).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_device_sensors(self, device_id: int,
+                           enabled_only: bool = False) -> list[dict]:
+        """Return configured sensors belonging to a registered device."""
+        if type(device_id) is not int or device_id <= 0:
+            raise ValueError("Invalid device ID.")
+        query = "SELECT * FROM sensors WHERE device_id = ?"
+        if enabled_only:
+            query += " AND enabled = 1"
+        query += " ORDER BY name COLLATE NOCASE, metric, id"
+        with self.get_connection() as connection:
+            rows = connection.execute(query, (device_id,)).fetchall()
+            return [dict(row) for row in rows]
+
+    # ========================================================
+    # ACQUISITION SESSION STATISTICS
+    # ========================================================
+
+    def get_acquisition_statistics(self) -> dict:
+        """Return statistics for persisted acquisition sessions."""
+        with self.get_connection() as connection:
+            row = connection.execute("""
+                SELECT COUNT(*) AS total_sessions,
+                       COALESCE(SUM(CASE WHEN status = 'Running' THEN 1 ELSE 0 END), 0)
+                           AS running_sessions,
+                       COALESCE(SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END), 0)
+                           AS completed_sessions,
+                       COALESCE(SUM(CASE WHEN status = 'Cancelled' THEN 1 ELSE 0 END), 0)
+                           AS cancelled_sessions,
+                       COALESCE(SUM(CASE WHEN status = 'Failed' THEN 1 ELSE 0 END), 0)
+                           AS failed_sessions,
+                       COALESCE(SUM(readings_received), 0) AS total_readings_received,
+                       COALESCE(SUM(readings_saved), 0) AS total_readings_saved,
+                       COALESCE(SUM(readings_rejected), 0) AS total_readings_rejected,
+                       MAX(started_at) AS last_acquisition_time
+                FROM acquisition_sessions
+            """).fetchone()
+            return dict(row)
+
+    def get_acquisition_session_count(self) -> int:
+        """Return the number of persisted acquisition sessions."""
+        with self.get_connection() as connection:
+            return int(connection.execute(
+                "SELECT COUNT(*) FROM acquisition_sessions"
+            ).fetchone()[0])
+
+    def get_acquisition_adapter_statistics(self) -> list[dict]:
+        """Summarize acquisition sessions by adapter type."""
+        with self.get_connection() as connection:
+            rows = connection.execute("""
+                SELECT adapter_type, COUNT(*) AS session_count,
+                       COALESCE(SUM(readings_received), 0) AS readings_received,
+                       COALESCE(SUM(readings_saved), 0) AS readings_saved,
+                       COALESCE(SUM(readings_rejected), 0) AS readings_rejected
+                FROM acquisition_sessions
+                GROUP BY adapter_type
+                ORDER BY adapter_type
+            """).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_recent_acquisition_sessions(self, limit: int = 10) -> list[dict]:
+        """Return recent acquisition sessions and device names."""
+        self.validate_limit(limit)
+        with self.get_connection() as connection:
+            rows = connection.execute("""
+                SELECT sessions.*, devices.name AS device_name
+                FROM acquisition_sessions AS sessions
+                INNER JOIN devices ON devices.id = sessions.device_id
+                ORDER BY julianday(sessions.started_at) DESC, sessions.id DESC
+                LIMIT ?
+            """, (limit,)).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_latest_acquisition_session(self) -> dict | None:
+        """Return the most recent acquisition session, if any."""
+        sessions = self.get_recent_acquisition_sessions(limit=1)
+        return sessions[0] if sessions else None
+
+    def get_running_acquisition_sessions(self) -> list[dict]:
+        """Return sessions marked Running; this does not verify worker liveness."""
+        with self.get_connection() as connection:
+            rows = connection.execute("""
+                SELECT sessions.*, devices.name AS device_name
+                FROM acquisition_sessions AS sessions
+                INNER JOIN devices ON devices.id = sessions.device_id
+                WHERE sessions.status = 'Running'
+                ORDER BY julianday(sessions.started_at) DESC, sessions.id DESC
+            """).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_sensor_dashboard_data(self) -> dict:
+        """Collect sensor dashboard data for the UI."""
+        return {
+            "sensor_statistics": self.get_sensor_statistics(),
+            "acquisition_statistics": self.get_acquisition_statistics(),
+            "metric_statistics": self.get_sensor_metric_statistics(),
+            "source_statistics": self.get_sensor_source_statistics(),
+            "adapter_statistics": self.get_acquisition_adapter_statistics(),
+            "recent_readings": self.get_recent_sensor_readings(limit=100),
+            "recent_sessions": self.get_recent_acquisition_sessions(limit=10),
+            "latest_session": self.get_latest_acquisition_session(),
+            "running_sessions": self.get_running_acquisition_sessions(),
+        }
+
+
 # ============================================================
 # DEVELOPMENT ENTRY POINT
 # ============================================================
@@ -1389,6 +1590,12 @@ if __name__ == "__main__":
 
         print("\nDISCOVERY STATISTICS")
         pprint(database.get_discovery_statistics())
+
+        print("\nSENSOR STATISTICS")
+        pprint(database.get_sensor_statistics())
+
+        print("\nACQUISITION STATISTICS")
+        pprint(database.get_acquisition_statistics())
 
         print("\nMIGRATION STATUS")
         pprint(database.get_migration_status())

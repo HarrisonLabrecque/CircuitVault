@@ -1,6 +1,6 @@
 """
 CircuitVault - Main Window
-Version: 0.3.0
+Version: 0.4.0
 File: app/main_window.py
 
 Responsibilities:
@@ -13,9 +13,9 @@ Responsibilities:
     - Handle safe application shutdown
 
 Integration notes:
-    - Uses database schema version 3.
+    - Uses database schema version 4.
     - Shares database and service instances where supported.
-    - SensorsPage and ProjectsPage retain their existing constructors.
+    - SensorsPage receives the shared SensorService; ProjectsPage retains its constructor.
     - DiscoveryService is assumed to accept the scanner and repositories
       through keyword arguments.
     - Runtime integration testing remains pending.
@@ -58,6 +58,7 @@ from database.discovery_repository import DiscoveryRepository
 from services.inventory_service import InventoryService
 from services.csv_service import CSVService
 from services.discovery_service import DiscoveryService
+from services.sensor_service import SensorService
 
 from network.interface_manager import InterfaceManager
 from network.mdns_discovery import MDNSDiscovery
@@ -75,7 +76,7 @@ from app.pages.projects_page import ProjectsPage
 LOGGER = logging.getLogger(__name__)
 
 APPLICATION_NAME = "CircuitVault"
-APPLICATION_VERSION = "0.3.0"
+APPLICATION_VERSION = "0.4.0"
 APPLICATION_DESCRIPTION = (
     "Electronics Inventory and Hardware Management"
 )
@@ -233,6 +234,8 @@ class MainWindow(QMainWindow):
             device_repository=self.device_repository,
             discovery_repository=self.discovery_repository,
         )
+
+        self.sensor_service = SensorService(self.database)
 
         LOGGER.info(
             "Application services initialized."
@@ -487,10 +490,10 @@ class MainWindow(QMainWindow):
 
         self.devices_page = DevicesPage(**device_dependencies)
 
-        # Preserve existing constructors until these
-        # pages are expanded in later development versions.
-
-        self.sensors_page = SensorsPage()
+        self.sensors_page = SensorsPage(
+            database=self.database,
+            sensor_service=self.sensor_service,
+        )
 
         self.projects_page = ProjectsPage()
 
@@ -1953,6 +1956,9 @@ class MainWindow(QMainWindow):
     ) -> DiscoveryService:
 
         return self.discovery_service
+
+    def get_sensor_service(self) -> SensorService:
+        return self.sensor_service
 
     def get_application_information(self) -> dict:
 

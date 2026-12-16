@@ -1,6 +1,12 @@
 """
 CircuitVault - Database Schema Migrations
-Version: 0.3.0
+Version: 0.4.0
+
+Schema versions 1–3 are preserved from the supplied script.
+Version 4 adds sensor definitions, acquisition sessions and optional
+reading references. Legacy readings retain their original IDs and values.
+ROS2 is a reserved source type; no ROS dependency is introduced.
+Back up the database before upgrading. Full application tests are pending.
 """
 
 import logging
@@ -9,7 +15,7 @@ import sqlite3
 
 LOGGER = logging.getLogger(__name__)
 
-CURRENT_SCHEMA_VERSION = 3
+CURRENT_SCHEMA_VERSION = 4
 
 
 class MigrationError(RuntimeError):
@@ -26,6 +32,7 @@ class MigrationManager:
             1: self.migrate_to_version_1,
             2: self.migrate_to_version_2,
             3: self.migrate_to_version_3,
+            4: self.migrate_to_version_4,
         }
 
     def get_schema_version(self) -> int:
@@ -611,6 +618,140 @@ class MigrationManager:
             idx_discovery_records_ip
             ON discovery_records(ip_address)
             """,
+        )
+
+        for statement in indexes:
+            self.connection.execute(statement)
+
+    # ========================================================
+    # SCHEMA VERSION 4
+    # ========================================================
+
+    def migrate_to_version_4(self) -> None:
+        """Introduce live sensor integration without replacing existing data."""
+
+        self.create_sensors_table()
+        self.create_acquisition_sessions_table()
+        self.expand_sensor_readings_table()
+        self.create_sensor_indexes()
+
+    def create_sensors_table(self) -> None:
+        """Store sensor definitions associated with registered devices."""
+
+        self.connection.execute("""
+            CREATE TABLE IF NOT EXISTS sensors (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                metric TEXT NOT NULL,
+                unit TEXT NOT NULL DEFAULT '',
+                description TEXT,
+                minimum_value REAL,
+                maximum_value REAL,
+                enabled INTEGER NOT NULL DEFAULT 1
+                    CHECK(enabled IN (0, 1)),
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+                FOREIGN KEY(device_id)
+                    REFERENCES devices(id) ON DELETE CASCADE,
+
+                UNIQUE(device_id, name, metric),
+
+                CHECK(
+                    minimum_value IS NULL
+                    OR maximum_value IS NULL
+                    OR minimum_value <= maximum_value
+                )
+            )
+        """)
+
+    def create_acquisition_sessions_table(self) -> None:
+        """Store acquisition configuration and session statistics."""
+
+        self.connection.execute("""
+            CREATE TABLE IF NOT EXISTS acquisition_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id INTEGER NOT NULL,
+                adapter_type TEXT NOT NULL
+                    CHECK(adapter_type IN ('Serial', 'TCP', 'ROS2')),
+                endpoint TEXT NOT NULL,
+                sampling_interval REAL NOT NULL DEFAULT 1.0
+                    CHECK(sampling_interval > 0),
+                status TEXT NOT NULL DEFAULT 'Running'
+                    CHECK(status IN (
+                        'Running', 'Completed', 'Cancelled', 'Failed'
+                    )),
+                started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                completed_at TEXT,
+                readings_received INTEGER NOT NULL DEFAULT 0
+                    CHECK(readings_received >= 0),
+                readings_saved INTEGER NOT NULL DEFAULT 0
+                    CHECK(readings_saved >= 0),
+                readings_rejected INTEGER NOT NULL DEFAULT 0
+                    CHECK(readings_rejected >= 0),
+                error_message TEXT,
+
+                FOREIGN KEY(device_id)
+                    REFERENCES devices(id) ON DELETE CASCADE
+            )
+        """)
+
+    def expand_sensor_readings_table(self) -> None:
+        """Preserve legacy manual readings and add acquisition references."""
+
+        columns = {
+            "sensor_id": (
+                "INTEGER REFERENCES sensors(id) ON DELETE SET NULL"
+            ),
+            "acquisition_session_id": (
+                "INTEGER REFERENCES acquisition_sessions(id) "
+                "ON DELETE SET NULL"
+            ),
+            "source": (
+                "TEXT NOT NULL DEFAULT 'Manual' "
+                "CHECK(source IN ('Manual', 'Serial', 'TCP', 'ROS2'))"
+            ),
+            "received_at": "TEXT",
+        }
+
+        for column_name, definition in columns.items():
+            if not self.column_exists("sensor_readings", column_name):
+                self.connection.execute(
+                    f"ALTER TABLE sensor_readings "
+                    f"ADD COLUMN {column_name} {definition}"
+                )
+
+        self.connection.execute("""
+            UPDATE sensor_readings
+            SET received_at = timestamp
+            WHERE received_at IS NULL
+        """)
+
+    def create_sensor_indexes(self) -> None:
+        """Create indexes for sensor history and acquisition queries."""
+
+        indexes = (
+            "CREATE INDEX IF NOT EXISTS idx_sensors_device_id "
+            "ON sensors(device_id)",
+            "CREATE INDEX IF NOT EXISTS idx_sensors_metric "
+            "ON sensors(metric)",
+            "CREATE INDEX IF NOT EXISTS idx_sensors_enabled "
+            "ON sensors(enabled)",
+            "CREATE INDEX IF NOT EXISTS idx_acquisition_device "
+            "ON acquisition_sessions(device_id)",
+            "CREATE INDEX IF NOT EXISTS idx_acquisition_status "
+            "ON acquisition_sessions(status)",
+            "CREATE INDEX IF NOT EXISTS idx_acquisition_started_at "
+            "ON acquisition_sessions(started_at)",
+            "CREATE INDEX IF NOT EXISTS idx_readings_sensor "
+            "ON sensor_readings(sensor_id)",
+            "CREATE INDEX IF NOT EXISTS idx_readings_session "
+            "ON sensor_readings(acquisition_session_id)",
+            "CREATE INDEX IF NOT EXISTS idx_readings_sensor_timestamp "
+            "ON sensor_readings(sensor_id, timestamp)",
+            "CREATE INDEX IF NOT EXISTS idx_readings_source "
+            "ON sensor_readings(source)",
         )
 
         for statement in indexes:
