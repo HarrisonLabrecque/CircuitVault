@@ -1,6 +1,6 @@
 # CircuitVault — Test and Acceptance Plan
 
-**Document baseline:** v0.4.0 | **Updated:** 2026-12-17
+**Document baseline:** v0.5.0 | **Updated:** 2026-12-18
 
 ## Shared procedure
 
@@ -48,7 +48,7 @@ Historical release was published. This document makes no new claim about its ori
 
 **Historical evidence:** developer reported full automated suite passing and TCP checks working. Pi discovery initially remained incomplete.
 
-## v0.3.0
+## v0.3.1
 
 ### Wi-Fi correction regression
 - Select correct IPv4 adapter, optional IPv6 index and IPv4-only fallback.
@@ -123,3 +123,29 @@ All below are pending unless the developer records a passing result against the 
 Record final full-suite output, manual results, migration backup, unresolved limitations and packaging smoke result (or an explicit deferral). Confirm current source and version metadata. Update CHANGELOG and release policy section when status changes. A development tag is appropriate after the milestone is accepted; do not create a GitHub Release for v0.4.0.
 
 No circuit-simulation or ROS 2 integration test is represented as passed because those capabilities are not implemented.
+
+## v0.5.0
+
+### Executed checks
+
+The combined v0.4.0 sensor patch and v0.5.0 overlay passed 39 cases on Linux, Python 3.12 and Qt offscreen. This includes 20 retained sensor regression cases and 19 monitoring cases. An external pytest plugin emitted a deprecation warning. The Pi agent also returned local metrics on the development host.
+
+| Test location | Coverage |
+|---|---|
+| tests/monitoring | Local sampling, invalid hosts and metrics, counter resets and mocked SSH |
+| tests/database | Populated schema 4 migration, repeated initialization, rollback, thresholds and history |
+| tests/services | CSV content and overwrite prevention |
+| tests/integration | Single session lock, error cleanup, restart, cancellation and persisted readings |
+| tests/gui | Real offscreen page, settings, sampling, graph, stop, reload and dashboard |
+| tests/test_v040_sensor_pipeline.py | Sensor pipeline on current schema and earlier upgrade path |
+
+### Checks still open
+
+- [ ] Run the complete checkout suite, including inventory, discovery and all six navigation pages. Confirm Ctrl+6 opens Monitoring.
+- [ ] Back up a real schema 4 database, upgrade a copy and compare component, project, acquisition, sensor and device data.
+- [ ] Test Windows counters, unsupported fields, NVIDIA drivers, display scaling and one-file executable.
+- [ ] Test real Pi SSH connection, unknown-host rejection, timeout, disconnect and stop during a request.
+- [ ] Compare readings to OS utilities over equivalent time intervals. Check historical warnings and CSV after restart.
+- [ ] Run long sessions to assess storage and UI performance. Test closing while monitoring and sensor acquisition are both active.
+
+If other integrated tests still assert a fixed schema 4, update current-version checks to use CURRENT_SCHEMA_VERSION. Preserve explicit old-version fixtures and the schema 5 upgrade assertions.

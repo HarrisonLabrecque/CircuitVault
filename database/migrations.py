@@ -1,6 +1,6 @@
 """
 CircuitVault - Database Schema Migrations
-Version: 0.4.0
+Version: 0.5.0 — hardware monitoring
 
 Schema versions 1–3 are preserved from the supplied script.
 Version 4 adds sensor definitions, acquisition sessions and optional
@@ -15,7 +15,7 @@ import sqlite3
 
 LOGGER = logging.getLogger(__name__)
 
-CURRENT_SCHEMA_VERSION = 4
+CURRENT_SCHEMA_VERSION = 5
 
 
 class MigrationError(RuntimeError):
@@ -33,6 +33,7 @@ class MigrationManager:
             2: self.migrate_to_version_2,
             3: self.migrate_to_version_3,
             4: self.migrate_to_version_4,
+            5: self.migrate_to_version_5,
         }
 
     def get_schema_version(self) -> int:
@@ -782,3 +783,28 @@ class MigrationManager:
                 )
             ),
         }
+
+    def migrate_to_version_5(self):
+        """Use individual statements to preserve the outer migration savepoint."""
+        statements = [
+            """CREATE TABLE monitoring_sessions(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                target TEXT NOT NULL, interval_s REAL NOT NULL CHECK(interval_s BETWEEN 1 AND 3600),
+                started TEXT NOT NULL, ended TEXT, error TEXT,
+                status TEXT NOT NULL CHECK(status IN ('Running','Stopped','Failed')))""",
+            """CREATE TABLE hardware_snapshots(
+                id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL REFERENCES monitoring_sessions(id) ON DELETE CASCADE,
+                captured TEXT NOT NULL, system_info TEXT NOT NULL)""",
+            """CREATE TABLE hardware_metrics(
+                snapshot_id INTEGER NOT NULL REFERENCES hardware_snapshots(id) ON DELETE CASCADE,
+                name TEXT NOT NULL, value REAL NOT NULL, unit TEXT NOT NULL,
+                warning INTEGER NOT NULL CHECK(warning IN (0,1)), PRIMARY KEY(snapshot_id,name))""",
+            """CREATE TABLE monitoring_thresholds(
+                target TEXT NOT NULL, name TEXT NOT NULL, upper_limit REAL NOT NULL,
+                PRIMARY KEY(target,name))""",
+            "CREATE INDEX monitoring_target ON monitoring_sessions(target,id)",
+            "CREATE INDEX snapshot_session ON hardware_snapshots(session_id,id)",
+            "CREATE INDEX metric_history ON hardware_metrics(name,snapshot_id)"
+        ]
+        for sql in statements:
+            self.connection.execute(sql)

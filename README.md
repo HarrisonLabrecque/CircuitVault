@@ -2,10 +2,10 @@
 
 Desktop electronics inventory, device discovery, project management and sensor telemetry application built with Python, PySide6 and SQLite.
 
-**Current development version:** v0.4.0 · **Database schema:** 4 · **Public release:** v0.1.0 (historical)  
-**Documentation updated:** 2026-12-17
+**Current development version:** v0.5.0 · **Database schema:** 5 · **Public release:** v0.1.0 (historical)  
+**Documentation updated:** 2026-12-18
 
-> v0.4.0 is a development milestone, not a new public release. The historical v0.1.0 release remains published. Subsequent versions receive development tags; no additional GitHub Releases are planned before v1.0.0.
+> v0.5.0 is in development. See [installation and preview instructions](START_HERE.md). The historical v0.1.0 release remains published. Subsequent versions receive development tags; no additional GitHub Releases are planned before v1.0.0.
 
 ## Getting started
 
@@ -13,6 +13,7 @@ Use Python 3.10 or later, a virtual environment, and the complete CircuitVault r
 
 ```powershell
 python -m pip install -r requirements.txt
+python -m pip install -r requirements-v050.txt
 python -m pytest tests -v --tb=short
 python main.py
 ```
@@ -56,13 +57,18 @@ The documents use a cumulative, chronological version history. Each version sect
 
 ## v0.3.0
 
-**Network and USB discovery, Wi-Fi discovery and connectivity improvements — development milestone. ****
+**Network and USB discovery — development milestone.**
 
 - Authorized mDNS/DNS-SD discovery on a selected interface and USB serial enumeration.
 - Heuristic hardware classification, explicit registration and discovery history.
 - Background discovery with progress and cooperative cancellation.
 - Expanded device metadata and dashboard statistics; schema 3.
 - Automated testing was reported passing; physical coverage was initially incomplete.
+
+## v0.3.1
+
+**Wi-Fi discovery and connectivity improvements — development patch.**
+
 - Improved adapter selection, IPv4/IPv6 reception where available, query modes, resolution retries and diagnostics.
 - Continued support for manual registration and TCP connectivity checks.
 - Improved resizing of the Discover Devices dialog.
@@ -71,7 +77,7 @@ The documents use a cumulative, chronological version history. Each version sect
 
 ## v0.4.0
 
-**Live sensor integration — current development candidate.**
+**Live sensor integration — milestone closed by the developer.**
 
 - Configurable sensors associated with registered devices; optional value bounds and exact unit matching.
 - Read-only serial (USB/COM/UART) and TCP telemetry sessions, with explicit endpoints and JSON or CSV frames.
@@ -88,3 +94,9 @@ The documents use a cumulative, chronological version history. Each version sect
 **Upgrade:** preserve your v0.3.1 database backup. A schema-3-only application cannot open schema 4; restore the older backup in a separate location if rolling back. See the [user guide](docs/USER_GUIDE.md#v040) and [test plan](docs/TEST_PLAN.md#v040).
 
 Circuit design and simulation are proposed future capabilities, not included in v0.4.0.
+
+## v0.5.0
+
+**Hardware monitoring — development build.** Monitor one local computer or a configured remote SSH host, save samples and review historical sessions. The Monitoring page adds CPU, memory, swap, disk, network, uptime and supported temperature/GPU counters. Choose a series to graph, set warning thresholds and export a session to CSV. Dashboard adds session and sample totals.
+
+Install the supplemental requirements, preserve your database backup and review [START_HERE.md](START_HERE.md) before upgrading to schema 5. Use `python preview_monitoring.py` to try the page separately. [Remote setup](docs/USER_GUIDE.md#v050) and [test coverage](docs/TEST_PLAN.md#v050) describe prerequisites and limitations.

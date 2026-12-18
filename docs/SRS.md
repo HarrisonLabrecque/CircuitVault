@@ -1,6 +1,6 @@
 # CircuitVault — Software Requirements Specification
 
-**Document baseline:** v0.4.0 | **Updated:** 2026-12-17
+**Document baseline:** v0.5.0 | **Updated:** 2026-12-18
 
 ## Document scope
 
@@ -63,7 +63,7 @@ The original release supports SQLite, PySide6 and Windows packaging. Later versi
 ### Nonfunctional requirements
 Discovery is authorized local-network and attached-USB activity only. Schema 3 migration preserves earlier records. Missing advertisements do not establish offline status. Device classification is heuristic; not all hardware publishes mDNS or exposes USB identifiers.
 
-## v0.3.0
+## v0.3.1
 
 ### Amendments to discovery
 | ID | Requirement | Acceptance criterion |
@@ -127,3 +127,25 @@ Collect, validate, persist and visualize live measurements published by previous
 
 ### Verification and next-version boundary
 See [TEST_PLAN.md](TEST_PLAN.md#v040) for traceability and acceptance. The supplied core patch reports 20 tests passing; integrated GUI, physical hardware, old backup and packed-executable acceptance remain to be confirmed. Future circuit editor/simulator requirements belong in future version sections only once their scope is accepted.
+
+## v0.5.0
+
+The operator starts one monitoring session from the desktop. Missing platform counters appear as unavailable. Each sample belongs to one session. The existing sensor acquisition pipeline remains independent.
+
+| ID | Requirement | Acceptance |
+|---|---|---|
+| HW-01 | CPU | Display usage and frequency when supported |
+| HW-02 | Memory | Report RAM usage, capacity and swap percentage |
+| HW-03 | Disk | Show home-volume usage/free space and available aggregate I/O rates |
+| HW-04 | Network | Compute host-wide upload/download from monotonic deltas and skip counter resets |
+| HW-05 | Temperature | Identify the hottest available sensor, showing unavailable if absent |
+| HW-06 | Remote | Read validated metrics from an authorized, known SSH host using the provided Pi agent |
+| HW-07 | GPU | Read supported NVIDIA GPU 0 metrics when accessible, tolerate unavailable NVML |
+| HW-08 | System | Record platform, hostname, architecture, logical CPU count and uptime where supported |
+| HW-09 | History | Save atomic snapshots and load recent sessions after restart |
+| HW-10 | Visualization | Graph one selected metric over UTC time from up to 180 snapshots |
+| HW-11 | Warnings | Persist per-target upper limits and flag readings at or above a limit |
+| HW-12 | UI | Provide start/stop, source, cards, table, status and dashboard summaries |
+| HW-13 | Export | Export all recorded metrics in one selected stopped session to a new CSV |
+
+The collection delay is 1–3600 seconds after a sample. Collect only on explicit Start. Preserve historical warning flags when limits change. Stop cooperatively and keep the window alive until the worker ends. Preserve existing data through the schema upgrade. The application stores no SSH passwords.

@@ -1,6 +1,6 @@
 # CircuitVault — Development Roadmap
 
-**Updated:** 2026-12-17 | **Current focus:** v0.4.0 validation
+**Updated:** 2026-12-18 | **Current focus:** v0.5.0 hardware monitoring
 
 ## Version history and next milestones
 
@@ -11,9 +11,9 @@ This roadmap preserves the version-by-version development history. Future milest
 | v0.1.0 | Application foundation | Historical release |
 | v0.2.0 | Advanced inventory | Developer reported complete |
 | v0.3.0 | Network and USB discovery | Developer reported tested |
-| v0.3.0 | Wi-Fi discovery / dialog corrections | Developer reported working; broader validation limited |
-| v0.4.0 | Live sensor integration | Implemented candidate; final acceptance pending |
-| v0.5.0 | Hardware monitoring | Proposed |
+| v0.3.1 | Wi-Fi discovery / dialog corrections | Developer reported working; broader validation limited |
+| v0.4.0 | Live sensor integration | Closed by developer, checks deferred |
+| v0.5.0 | Hardware monitoring | Development build |
 | v0.6.0 | Project allocation / BOM / cost | Proposed |
 | v0.7.0 | Schematic editor | Proposed |
 | v0.8.0 | Basic circuit simulation | Proposed |
@@ -43,7 +43,7 @@ Wi-Fi discovery corrective patch: improve interface binding, query/resolution ph
 
 Live sensor collection, data validation, time-series plotting, filtered CSV exports and acquisition session history. Schema 4; optional ROS 2 interface foundation only.
 
-### Remaining acceptance
+### Historical checklist at closure (unconfirmed checks carried forward)
 - [ ] Resolve and rerun integrated regression suite with schema 4 and compatible page dependencies.
 - [ ] Test actual serial and TCP publishers on authorized hardware, GUI resize, graphs, counters and shutdown.
 - [ ] Test migration on a backup copy and verify persistence.
@@ -53,7 +53,7 @@ Live sensor collection, data validation, time-series plotting, filtered CSV expo
 
 ## v0.5.0
 
-**Proposed — hardware monitoring.** Periodic opt-in reachability checks, device status history, refresh scheduling, notifications and configurable thresholds. Distinguish evidence-based connectivity from mDNS presence; avoid automatic control. Explore TerraCore integration only if its telemetry contract is available.
+**Hardware monitoring — development build.** Collect local resource metrics and on-demand SSH samples. Save measurements in schema 5, display live graphs, retain historical sessions, flag upper limits and export CSV. Validate on Windows, the Pi and an NVIDIA machine where available. Scheduled network discovery, offline notifications and native ROS 2 remain deferred. See [acceptance checks](TEST_PLAN.md#v050).
 
 ## v0.6.0
 

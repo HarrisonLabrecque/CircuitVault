@@ -1,4 +1,4 @@
-"""CircuitVault v0.4.0 dashboard reconstructed against available database APIs.
+"""CircuitVault v0.5.0 dashboard reconstructed against available database APIs.
 Original dashboard source was unavailable. Existing summary sections and navigation
 are included, but verify visual/legacy widget compatibility with your branch.
 """
@@ -37,7 +37,7 @@ class DashboardPage(QWidget):
         scroll=QScrollArea(); scroll.setWidgetResizable(True); layout.addWidget(scroll,1)
         content=QWidget(); scroll.setWidget(content); body=QVBoxLayout(content)
         nav=QHBoxLayout(); body.addLayout(nav)
-        for name,page in [('Inventory','components'),('Devices','devices'),('Sensors','sensors'),('Projects','projects')]:
+        for name,page in [('Inventory','components'),('Devices','devices'),('Sensors','sensors'),('Projects','projects'),('Monitoring','monitoring')]:
             button=QPushButton(name); button.clicked.connect(lambda checked=False,p=page:self.navigation_requested.emit(p)); nav.addWidget(button)
         self.inventory_cards=self._section(body,'Inventory',{'total_components':'Component types','total_quantity':'Units in stock',
             'low_stock_components':'Low stock','out_of_stock':'Out of stock','total_categories':'Categories','inventory_value':'Inventory value'})
@@ -47,6 +47,7 @@ class DashboardPage(QWidget):
             'failed_sessions':'Failed','total_devices_found':'Observations','registered_discovery_records':'Registered observations','last_discovery_time':'Last discovery'})
         self.sensor_cards=self._section(body,'Sensors and acquisition',{'total_sensors':'Configured sensors','enabled_sensors':'Enabled',
             'total_readings':'Stored readings','running_sessions':'Running sessions','total_readings_saved':'Acquired readings','total_readings_rejected':'Rejected frames'})
+        self.hardware_cards=self._section(body,'Hardware monitoring',{'sessions':'Sessions','snapshots':'Snapshots','latest':'Latest sample (UTC)'})
         self.system_cards=self._section(body,'System',{'schema_version':'Database schema','total_projects':'Projects'})
         self.recent_readings_table=self._table(body,'Recent sensor readings',['Device','Sensor','Metric','Value','Unit','Source'])
         self.recent_discovery_table=self._table(body,'Recent device observations',['Name','Type','Connection','Address','Observed'])
@@ -94,6 +95,7 @@ class DashboardPage(QWidget):
             self._update(self.device_cards,self._network_data.get('device_statistics',{}))
             self._update(self.discovery_cards,self._network_data.get('discovery_statistics',{}))
             self._update(self.sensor_cards,{**self._sensor_data['sensor_statistics'],**self._sensor_data['acquisition_statistics']})
+            self._update(self.hardware_cards,self.database.get_hardware_statistics())
             self._update(self.system_cards,self._system_data)
             self._fill(self.recent_readings_table,[[r.get(k) for k in ('device_name','sensor_name','metric','value','unit','source')] for r in self._sensor_data['recent_readings']])
             records=self._network_data.get('recent_records',[])

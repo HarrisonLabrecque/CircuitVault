@@ -1,6 +1,6 @@
 """
 CircuitVault - Main Window
-Version: 0.4.0
+Version: 0.5.0
 File: app/main_window.py
 
 Responsibilities:
@@ -13,7 +13,7 @@ Responsibilities:
     - Handle safe application shutdown
 
 Integration notes:
-    - Uses database schema version 4.
+    - Uses database schema version 5.
     - Shares database and service instances where supported.
     - SensorsPage receives the shared SensorService; ProjectsPage retains its constructor.
     - DiscoveryService is assumed to accept the scanner and repositories
@@ -70,13 +70,14 @@ from app.pages.dashboard_page import DashboardPage
 from app.pages.components_page import ComponentsPage
 from app.pages.devices_page import DevicesPage
 from app.pages.sensors_page import SensorsPage
+from app.pages.monitoring_page import MonitoringPage
 from app.pages.projects_page import ProjectsPage
 
 
 LOGGER = logging.getLogger(__name__)
 
 APPLICATION_NAME = "CircuitVault"
-APPLICATION_VERSION = "0.4.0"
+APPLICATION_VERSION = "0.5.0"
 APPLICATION_DESCRIPTION = (
     "Electronics Inventory and Hardware Management"
 )
@@ -124,6 +125,7 @@ class MainWindow(QMainWindow):
         ("devices", "Devices"),
         ("sensors", "Sensors"),
         ("projects", "Projects"),
+        ("monitoring", "Monitoring"),
     )
 
     REFRESH_METHODS = (
@@ -521,6 +523,9 @@ class MainWindow(QMainWindow):
             "projects",
             self.projects_page,
         )
+
+        self.monitoring_page = MonitoringPage(self.database)
+        self.register_page("monitoring", self.monitoring_page)
 
     def register_page(
         self,

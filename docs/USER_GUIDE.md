@@ -1,6 +1,6 @@
 # CircuitVault — User Guide
 
-**Applies through:** v0.4.0 | **Updated:** 2026-12-17
+**Applies through:** v0.5.0 | **Updated:** 2026-12-18
 
 ## Read this first
 
@@ -59,7 +59,7 @@ Request cancellation and allow the worker to finish before closing. If no device
 
 For a registered network device, use the existing connectivity check against an actual listening port when authorized. A successful connection proves the selected service was reachable, not that the device's identity was verified or that sensor readings are available.
 
-## v0.3.0
+## v0.3.1
 
 ### Wi-Fi troubleshooting
 
@@ -122,7 +122,7 @@ CircuitVault is the receiver. A separately implemented device publisher must alr
 temperature,temperature,22.5,C
 ```
 
-A newline must follow each record. Maximum frame length is 8192 bytes before the newline. Supply an optional ISO-8601 timestamp (JSON timestamp or fifth CSV field); for example `2026-12-17T14:00:00Z`. Without a timestamp the receiver uses receipt time. Timezone-naive times are interpreted as UTC. Unsupported values or mismatched definitions are rejected.
+A newline must follow each record. Maximum frame length is 8192 bytes before the newline. Supply an optional ISO-8601 timestamp (JSON timestamp or fifth CSV field); for example `2026-12-18T14:00:00Z`. Without a timestamp the receiver uses receipt time. Timezone-naive times are interpreted as UTC. Unsupported values or mismatched definitions are rejected.
 
 ### Start serial acquisition
 1. Confirm that the device appears as a serial port (e.g. COM5, example only), and its firmware emits the supported format.
@@ -168,3 +168,42 @@ Native ROS 2 subscriptions are not implemented. A separately written TerraCore T
 ### Acceptance
 
 Before tagging, follow [the v0.4.0 test plan](TEST_PLAN.md#v040), including real serial/TCP publishers, GUI responsiveness, old data migration and packaging. Circuit designer/simulator features belong to planned future milestones.
+
+## v0.5.0
+
+### Local monitoring
+
+1. Use Monitoring in CircuitVault (Ctrl+6).
+2. Open Settings. Select This computer, choose a delay and optionally enter CPU, memory, disk, hottest-sensor or GPU temperature upper limits. Blank fields disable their warnings. Settings save thresholds per target. After restart the source and delay return to local and five seconds.
+3. Choose Start. The latest table shows all available counters. The graph displays the selected metric for up to 180 recent samples. Amber points indicate threshold crossings or readings still above the limit. Warnings are visual only.
+4. Choose Stop and wait for the worker to finish before closing. If a close request is deferred, close again after collection ends.
+5. Pick a session from the 100 most recent sessions. Export CSV to a new file to save the complete selected session. Each record contains session ID, target, UTC capture time, metric, value, unit and warning flag. The database keeps older sessions until you manage them separately.
+
+Network and disk rates need a second sample. A dash or Unavailable means that no value was returned. The temperature card reports the hottest exposed sensor. On Windows psutil may expose no temperature. NVIDIA GPU support uses the optional nvidia-ml-py package, installed drivers and GPU index 0.
+
+### Raspberry Pi or other trusted Linux host
+
+Use an existing SSH alias such as `my-pi` with a configured user and key. Verify the host key through your normal trusted setup. The application will fail if the host is unknown or requires an interactive password. On the Pi, ensure Python 3.10+ and psutil are available to python3. On Ubuntu you can use `sudo apt install python3-psutil` if needed.
+
+From the extracted package root, use OpenSSH in a terminal to copy the dedicated agent ZIP to your own host. Replace my-pi with the configured alias.
+
+```bash
+scp CircuitVault-Pi-agent.zip my-pi:~/
+ssh my-pi
+mkdir -p ~/circuitvault
+python3 -m zipfile -e ~/CircuitVault-Pi-agent.zip ~/circuitvault
+python3 ~/circuitvault/agent/circuitvault_agent.py
+exit
+```
+
+The command should print one JSON object containing system and metrics. Use a dedicated directory for these files. The desktop runs that command once per sampling cycle. No background daemon is required.
+
+In Settings choose Remote SSH agent, enter the same host alias, choose a delay, confirm permission, save and start. The username belongs in your SSH configuration. Enter only the alias or IPv4 address. Try a 10–30 second delay for remote collection. On failure inspect the status line and test the same SSH command manually. Remote fields are independent of the Devices page. Thresholds use the alias, so use a consistent name.
+
+### Troubleshooting
+
+- A failed SSH request ends its session. Check the host key, SSH key access, Python environment and installed agent, then restart.
+- Missing measurements can reflect hardware or driver support. Confirm a graph metric exists in the table.
+- Failed exports can mean a filename already exists. Use a fresh file.
+- The display is bounded and the database continues to grow. Choose a suitable delay and periodically back up the database.
+- A previous Running entry after a crash is a historical record. Check the current controls before assuming collection is active.

@@ -74,7 +74,7 @@ Chronological record of development milestones. Each completed or in-progress ve
 
 ## v0.4.0
 
-**Live sensor integration — development candidate; final milestone acceptance pending.**
+**Live sensor integration — closed by developer decision. Hardware verification deferred.**
 
 ### Added
 - Schema 4 migration: `sensors`, `acquisition_sessions`, and additional reading references, source and receipt time.
@@ -109,3 +109,13 @@ Chronological record of development milestones. Each completed or in-progress ve
 - Rollback to schema-3 software requires a pre-migration database backup.
 
 No additional GitHub Release or distributed executable release will be created for this development milestone.
+
+## v0.5.0
+
+**Hardware monitoring — in development, 2026-12-18.**
+
+- Added read-only local collectors, optional NVIDIA GPU 0 metrics, SSH telemetry agent and monitoring preview.
+- Added a Monitoring page, Ctrl+6 navigation, dashboard totals, thresholds, timestamped graphs, history and CSV export.
+- Added migration 5 for sessions, snapshots, measurements and target-specific thresholds. All previous migrations remain.
+- Updated the current-schema expectations in the sensor pipeline regression suite. Added separate monitoring, GUI, storage, export and integration tests.
+- Verified 39 tests in the combined patch environment. Full Windows, physical Pi, NVIDIA and executable acceptance remains open. The v0.4 milestone was closed by the developer with verification deferred.

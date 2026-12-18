@@ -1,6 +1,6 @@
 # CircuitVault — Software Design Description
 
-**Document baseline:** v0.4.0 | **Updated:** 2026-12-17
+**Document baseline:** v0.5.0 | **Updated:** 2026-12-18
 
 ## Architecture overview
 
@@ -77,7 +77,7 @@ MainWindow injects the shared database, repositories and services into upgraded 
 
 mDNS resolves services on a selected local interface; serial discovery enumerates without opening ports. Classification is heuristic. Match identity using stable identifiers when available, not IP address or COM port alone. Missing observations do not prove offline status. TCP checking measures reachability, not model or identity. Periodic monitoring is deferred.
 
-## v0.3.0
+## v0.3.1
 
 ### Wi-Fi discovery corrections
 
@@ -190,3 +190,28 @@ Source mode persistent data is under data/; frozen Windows mode uses LOCALAPPDAT
 The release candidate reconstructed several prior UI files without exact historical originals. Compare the actual branch to ensure unchanged inventory, project, discovery and connectivity functionality. Bare QWidget is not a valid substitute for pages receiving injected keyword dependencies.
 
 ROS2Adapter has the same abstraction but deliberately raises an unsupported-adapter error when opened. A future TerraCore publisher may use the existing TCP frame contract; actual ROS 2 topic mapping and subscriptions require separate design. Schematic editor, simulation and BOM integration are proposed later extensions, not present modules.
+
+## v0.5.0
+
+### Monitoring path
+
+```text
+MainWindow → MonitoringPage → HardwareService
+  MonitoringWorker (QThread) → MonitoringManager
+    LocalMonitor → psutil / optional NVML
+    RemoteMonitor → system SSH client → agent/circuitvault_agent.py
+  HardwareRepository → DatabaseManager → SQLite
+  HardwarePlot / HardwareCard / HardwareExportService
+```
+
+The QThread runs blocking collection. A nonblocking lock protects the manager and a threading.Event interrupts the inter-sample wait. A stop during collection discards that in-flight sample. The worker emits queued signals for GUI refresh and errors. MainWindow invokes the page shutdown hook. The preview uses the same widget and an isolated database.
+
+### Storage
+
+Schema 5 adds monitoring_sessions (target, delay, UTC start/end, status, error), hardware_snapshots (session FK, UTC receipt, system description), hardware_metrics (snapshot FK, name, value, unit, saved warning flag), and monitoring_thresholds (target and name composite key). Cascading foreign keys link sessions to snapshots to metrics. Snapshot and metric inserts share a write transaction. The target is local or a normalized SSH alias, independent of the registered devices table. Each session starts Running and ends Stopped or Failed. Abrupt process termination can leave Running history. No automatic purge runs.
+
+### Measurements and limits
+
+RateMonitor uses monotonic counter deltas in MiB/s. Disk capacity covers the home drive and disk I/O covers all accessible disks. Network counters aggregate interfaces. The remote agent takes two samples per invocation for rates over a short window. Receipt timestamps come from the desktop. Remote requests use a fixed command, existing OpenSSH configuration, batch authentication, strict host verification and a 12-second subprocess timeout. The client rejects unknown metrics and invalid values. Use only trusted endpoints. Remote SSH queries can cost more than the selected delay.
+
+The UI reads the latest 100 sessions and 180 samples per selected session. The exporter streams a complete session with one row per metric. The GUI performs history and export reads synchronously. Large exports may briefly pause the UI. The Matplotlib Qt backend is required. Frozen builds need the system SSH client for remote operation. No separate server, native ROS 2 transport or background network scanning was added.

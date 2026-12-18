@@ -1,6 +1,6 @@
 # CircuitVault — Development and Release Policy
 
-**Document baseline:** v0.4.0 | **Updated:** 2026-12-17
+**Document baseline:** v0.5.0 | **Updated:** 2026-12-18
 
 ## Standing policy
 
@@ -38,6 +38,9 @@ Inventory milestone gate: stock atomicity, CSV behaviors, valuation/filtering, e
 ## v0.3.0
 
 Discovery milestone gate: automated regressions, authorized hardware discovery, registration/history, cancellation and shutdown. Review migration on a backup and document outstanding limitations. Development tag only.
+
+## v0.3.1
+
 Corrective patch gate: Wi-Fi interface, resolution and permission troubleshooting; dialogue resize; prior USB and TCP behavior; full regression. Detection of every unadvertised device is not an acceptance guarantee. Development tag only.
 
 ## v0.4.0
@@ -78,6 +81,17 @@ git push origin v0.4.0
 If it already exists, inspect it using `git show v0.4.0` and compare the commit to the intended milestone. Do not recreate, force-push or delete it without deliberate history review. If the repository is public, pushing the branch/tag can expose source archives even without a Release. Keep it local if confidentiality is necessary.
 
 The documentation package does not execute Git commands or create any tags/releases.
+
+## v0.5.0
+
+**Development build.** Review the v0.5 test plan, backup and schema upgrade, real target hardware, package behavior and privacy of exports. Record deferred checks explicitly. Review changes on version-0.5 and merge the accepted commit before tagging. Check for an existing tag before running the following commands on the verified commit.
+
+```bash
+git tag -a v0.5.0 -m "CircuitVault v0.5.0 - Hardware monitoring"
+git push origin v0.5.0
+```
+
+The ZIP creates no tag. Publication remains deferred until v1.0.0.
 
 ## v1.0.0
 

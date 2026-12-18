@@ -1,12 +1,12 @@
 """
-CircuitVault v0.4.0 - Database Migration Tests
+CircuitVault v0.5.0 - Database Migration Tests
 File: tests/database/test_migrations.py
 
 Tests:
     - Inventory schema preservation
     - Device discovery schema preservation
     - Sensor schema version 4
-    - Migration from schema version 3 to 4
+    - Migration from schema versions 3 and 4 to 5
     - Existing record preservation
     - Legacy sensor reading preservation
     - Reinitialization safety
@@ -279,15 +279,15 @@ def version_3_database(tmp_path):
 
 
 # ============================================================
-# SCHEMA MIGRATION 3 TO 4
+# SCHEMA MIGRATION 3 TO 5
 # ============================================================
 
 def test_migration_from_version_3(version_3_database):
-    """Verify migration from schema version 3 to 4."""
+    """Verify migration from schema version 3 to the latest schema."""
 
     version_3_database.initialize_database()
 
-    assert version_3_database.get_schema_version() == 4
+    assert version_3_database.get_schema_version() == 5
 
     assert (
         version_3_database.get_schema_version()
@@ -405,25 +405,25 @@ def test_migration_idempotence(database):
 # ============================================================
 
 def test_migration_status(database):
-    """Verify migration status reports schema version 4."""
+    """Verify migration status reports the latest schema."""
 
     status = database.get_migration_status()
 
-    assert status["current_version"] == 4
-    assert status["target_version"] == 4
+    assert status["current_version"] == CURRENT_SCHEMA_VERSION
+    assert status["target_version"] == CURRENT_SCHEMA_VERSION
     assert status["up_to_date"] is True
     assert status["pending_migrations"] == []
 
 
 def test_pending_migration_status(version_3_database):
-    """Verify schema version 4 is pending on older databases."""
+    """Verify migrations 4 and 5 are pending on older databases."""
 
     status = version_3_database.get_migration_status()
 
     assert status["current_version"] == 3
-    assert status["target_version"] == 4
+    assert status["target_version"] == CURRENT_SCHEMA_VERSION
     assert status["up_to_date"] is False
-    assert status["pending_migrations"] == [4]
+    assert status["pending_migrations"] == [4, 5]
 
 
 # ============================================================
@@ -535,7 +535,7 @@ def test_invalid_schema_version(database, version):
 # ============================================================
 
 def test_integrity_after_migration(database):
-    """Verify schema version 4 maintains database integrity."""
+    """Verify the latest schema maintains database integrity."""
 
     database.initialize_database()
 
@@ -546,3 +546,135 @@ def test_integrity_after_migration(database):
         database.get_schema_version()
         == CURRENT_SCHEMA_VERSION
     )
+
+
+# ============================================================
+# SCHEMA MIGRATION 4 TO 5
+# ============================================================
+
+@pytest.fixture
+def version_4_database(version_3_database):
+    """Construct a historical schema 4 database."""
+
+    with version_3_database.get_connection() as conn:
+
+        conn.execute("BEGIN IMMEDIATE")
+
+        manager = MigrationManager(conn)
+
+        manager.migrations[4]()
+        manager.set_schema_version(4)
+
+    assert version_3_database.get_schema_version() == 4
+
+    return version_3_database
+
+
+def test_pending_migration_from_version_4(
+    version_4_database,
+):
+    """Verify schema version 5 is pending."""
+
+    status = version_4_database.get_migration_status()
+
+    assert status["current_version"] == 4
+    assert status["target_version"] == 5
+    assert status["pending_migrations"] == [5]
+    assert status["up_to_date"] is False
+
+
+def test_migration_from_version_4(version_4_database):
+    """Verify migration to schema 5 preserves sensor data."""
+
+    with version_4_database.get_connection() as conn:
+
+        device_id = conn.execute(
+            "INSERT INTO devices (name, device_type) VALUES (?, ?)",
+            ("Test Device", "Raspberry Pi"),
+        ).lastrowid
+
+        reading_id = conn.execute(
+            "INSERT INTO sensor_readings "
+            "(device_id, sensor_name, metric, value, unit) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                device_id,
+                "Temperature Sensor",
+                "temperature",
+                23.5,
+                "C",
+            ),
+        ).lastrowid
+
+        original = dict(conn.execute(
+            "SELECT * FROM sensor_readings WHERE id = ?",
+            (reading_id,),
+        ).fetchone())
+
+    version_4_database.initialize_database()
+
+    assert version_4_database.get_schema_version() == 5
+
+    with version_4_database.get_connection() as conn:
+
+        updated = dict(conn.execute(
+            "SELECT * FROM sensor_readings WHERE id = ?",
+            (reading_id,),
+        ).fetchone())
+
+    assert all(
+        updated[key] == value
+        for key, value in original.items()
+    )
+
+    assert version_4_database.check_database_integrity() is True
+    assert version_4_database.check_foreign_key_integrity() == []
+
+
+# ============================================================
+# SCHEMA VERSION 5 MIGRATION ROLLBACK
+# ============================================================
+
+def test_migration_5_rollback(version_4_database):
+    """Verify failed hardware monitoring migrations roll back."""
+
+    with version_4_database.get_connection() as conn:
+
+        manager = MigrationManager(conn)
+
+        original_schema = conn.execute(
+            "SELECT type, name, sql "
+            "FROM sqlite_master "
+            "ORDER BY type, name"
+        ).fetchall()
+
+        original_migration = manager.migrations[5]
+
+        def failing_migration():
+
+            original_migration()
+
+            raise RuntimeError(
+                "Simulated schema 5 migration failure"
+            )
+
+        manager.migrations[5] = failing_migration
+
+        with pytest.raises(MigrationError):
+
+            manager.run_migrations()
+
+        assert manager.get_schema_version() == 4
+
+        assert conn.execute(
+            "SELECT type, name, sql "
+            "FROM sqlite_master "
+            "ORDER BY type, name"
+        ).fetchall() == original_schema
+
+    version_4_database.initialize_database()
+
+    assert version_4_database.get_schema_version() == 5
+    assert version_4_database.check_database_integrity() is True
+
+

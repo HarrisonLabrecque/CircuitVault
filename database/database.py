@@ -1,6 +1,6 @@
 """
 CircuitVault - Database Manager
-Version: 0.4.0
+Version: 0.5.0
 
 Responsibilities:
     - Manage SQLite database connections
@@ -15,7 +15,7 @@ Responsibilities:
     - Support PyInstaller deployments
     - Provide live sensor and acquisition session statistics
 
-Integration: requires the v0.4.0 migrations.py (schema 4).
+Integration: requires the v0.5.0 migrations.py (schema 5).
 Existing database APIs are preserved. Back up real databases before
 upgrading. Full GUI and acquisition integration testing is pending.
 """
@@ -1558,6 +1558,15 @@ class DatabaseManager:
 # ============================================================
 # DEVELOPMENT ENTRY POINT
 # ============================================================
+
+    def get_hardware_statistics(self):
+        with self.get_connection() as conn:
+            return dict(conn.execute("""
+                SELECT (SELECT count(*) FROM monitoring_sessions) AS sessions,
+                       (SELECT count(*) FROM hardware_snapshots) AS snapshots,
+                       (SELECT captured FROM hardware_snapshots ORDER BY id DESC LIMIT 1) AS latest
+            """).fetchone())
+
 
 if __name__ == "__main__":
 

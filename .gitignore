@@ -1,47 +1,134 @@
-# ========================================
-# CircuitVault .gitignore
-# ========================================
+# ============================================================
+# CircuitVault - Git Ignore Configuration
+# Version: 0.5.0
+# ============================================================
 
-# Python cache
+# Python bytecode and cache
 __pycache__/
 *.py[cod]
 *$py.class
+*.pyd
 
 # Virtual environments
 .venv/
 venv/
 env/
+ENV/
 
-# IDE / Editor files
+# IDE and editor files
 .vscode/
 .idea/
+*.swp
+*.swo
+*.code-workspace
 
 # Operating system files
 .DS_Store
 Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
 
 # SQLite databases
 *.db
 *.sqlite
 *.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
 
-# Logs
+# Database backups
+backups/
+*.bak
+
+# Application-generated data
+/data/*
+!/data/.gitkeep
+
+# Logs and crash reports
 *.log
+logs/
+crash_reports/
+
+# Sensor acquisition output
+recordings/
+sensor_exports/
+
+# Hardware monitoring output
+monitoring_exports/
+monitoring_cache/
+hardware_snapshots/
+
+# Generated reports and exports
+exports/
+reports/
+
+# Remote monitoring agent
+agent_config.json
+agent_credentials.json
+agent_token.txt
+
+# SSH credentials and private keys
+.ssh/
+*.pem
+*.key
+id_rsa
+id_ed25519
 
 # Temporary files
 *.tmp
 *.temp
+*.old
+*.pid
+temp/
+tmp/
 
-# Python build files
+# Python build and distribution files
 build/
 dist/
 *.egg-info/
+.eggs/
+*.egg
+wheels/
 
-# Test / coverage files
+# PyInstaller generated files
+*.exe
+*.msi
+*.manifest
+
+# Retain PyInstaller build configuration
+!CircuitVault.spec
+
+# Pytest
 .pytest_cache/
-.coverage
-htmlcov/
 
-# Environment / secrets
+# Code coverage
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+coverage.json
+coverage.lcov
+
+# Static analysis and formatting caches
+.mypy_cache/
+.ruff_cache/
+.pyright/
+.pytype/
+
+# Environment variables and secrets
 .env
 .env.*
+!.env.example
+secrets.json
+credentials.json
+
+# Documentation build output
+docs/_build/
+site/
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints/
